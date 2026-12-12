@@ -63,6 +63,11 @@ function parseMergeName(subject) {
   return subject;
 }
 
+/** Hashes named in `(cherry picked from commit <hash>)` lines, added by `git cherry-pick -x`. */
+function parseCherryPickedFrom(body) {
+  return [...(body || '').matchAll(/\(cherry picked from commit ([0-9a-f]{7,40})\)/g)].map((m) => m[1]);
+}
+
 /** PR number mentioned in the message (GitHub, Gitea, Bitbucket, Azure DevOps, squash "(#N)"). */
 function parsePrNumber(subject) {
   const m = (subject || '').match(/pull request #(\d+)|\(#(\d+)\)|^Merged PR (\d+)/i);
@@ -677,6 +682,7 @@ class GraphPanel {
       .map((s) => s.trim())
       .filter((s) => s.startsWith('refs/') && !s.endsWith('/HEAD'));
     const subject = (body || '').trim().split('\n')[0];
+    const pickedFrom = parseCherryPickedFrom(body);
     this.post({
       type: 'commitDetails',
       hash: h,
@@ -695,16 +701,44 @@ class GraphPanel {
       tagCount: tagList.length,
       inMain: main ? inMain !== null : null,
       mainName: this.mainRef ? this.mainRef.name : null,
+      cherryPickedFrom: pickedFrom,
     });
-    const releases = await this.releaseMatrix(h, parents, new Set(containing));
-    if (releases) this.post({ type: 'commitReleases', hash: h, releases });
+    // Slower checks (patch equivalence) arrive in a second message.
+    const [releases, mainStatus] = await Promise.all([
+      this.releaseMatrix(h, parents, new Set(containing), pickedFrom),
+      main && inMain === null ? this.patchStatus(main, h, parents, pickedFrom) : Promise.resolve(null),
+    ]);
+    if (releases || mainStatus) this.post({ type: 'commitReleases', hash: h, releases, mainStatus });
+  }
+
+  /**
+   * For a commit that is not in `ref`'s history: is its change there anyway (cherry-pick)?
+   * Returns { state: 'cherry' | 'missing' | 'unknown', via: hash of the equivalent commit or null }.
+   * `via` is found through the `(cherry picked from commit …)` line that `git cherry-pick -x` adds,
+   * in either direction.
+   */
+  async patchStatus(ref, hash, parents, pickedFrom) {
+    // cherry does not compare merge commits or the root commit.
+    if (parents.length !== 1) return { state: 'unknown', via: null };
+    const ch = await this.git(['cherry', ref, hash, parents[0]], { allowFail: true });
+    if (ch === null) return { state: 'unknown', via: null };
+    if (!ch.trim().startsWith('-')) return { state: 'missing', via: null };
+    const copy = await this.git(['log', ref, '-n1', '--format=%H', '-F', `--grep=(cherry picked from commit ${hash}`, '--'], { allowFail: true });
+    let via = copy && copy.trim() ? copy.trim() : null;
+    for (const orig of pickedFrom) {
+      if (via) break;
+      if ((await this.git(['merge-base', '--is-ancestor', orig, ref], { allowFail: true })) !== null) {
+        via = ((await this.git(['rev-parse', '--verify', '-q', `${orig}^{commit}`], { allowFail: true })) || '').trim() || null;
+      }
+    }
+    return { state: 'cherry', via };
   }
 
   /**
    * For each release/hotfix branch (highlightPattern): the commit is already in it (contains),
    * arrived via cherry-pick (equivalent patch), or is still missing.
    */
-  async releaseMatrix(hash, parents, containing) {
+  async releaseMatrix(hash, parents, containing, pickedFrom = []) {
     const c = this.cfg();
     let re;
     try {
@@ -719,17 +753,10 @@ class GraphPanel {
       .filter((r) => r.type !== 'tag' && (r.type !== 'remote' || showRemotes) && re.test(r.name))
       .sort((a, b) => b.date - a.date)
       .slice(0, 40);
-    // cherry does not compare merge commits or the root commit.
-    const canCherry = parents.length === 1;
     const out = [];
     await pool(refs, 4, async (r) => {
-      const row = { name: r.name, type: r.type, date: r.date, state: 'missing' };
-      if (containing.has(r.full)) row.state = 'contains';
-      else if (canCherry) {
-        const ch = await this.git(['cherry', r.full, hash, parents[0]], { allowFail: true });
-        if (ch && ch.trim().startsWith('-')) row.state = 'cherry';
-        else if (ch === null) row.state = 'unknown';
-      } else row.state = 'unknown';
+      const row = { name: r.name, type: r.type, date: r.date, state: 'contains', via: null };
+      if (!containing.has(r.full)) Object.assign(row, await this.patchStatus(r.full, hash, parents, pickedFrom));
       out.push(row);
     });
     out.sort((a, b) => b.date - a.date || a.name.localeCompare(b.name));
@@ -887,5 +914,5 @@ module.exports = {
   activate,
   deactivate,
   // used by the tests (test/run.js)
-  _test: { GraphPanel, migrateLegacySettings, parseMergeName, parsePrNumber, remoteToWebUrl, detectProvider, buildWebUrl, parseFileChanges, contentProvider, revisionUri },
+  _test: { GraphPanel, migrateLegacySettings, parseCherryPickedFrom, parseMergeName, parsePrNumber, remoteToWebUrl, detectProvider, buildWebUrl, parseFileChanges, contentProvider, revisionUri },
 };

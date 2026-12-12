@@ -204,7 +204,7 @@ pre.msg { white-space: pre-wrap; word-break: break-word; margin: 6px 0; font-siz
 .fst { font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; width: 14px; text-align: center; border-radius: 3px; font-weight: 700; flex-shrink: 0; }
 .fst-A { color: #3fb950; } .fst-D { color: #f85149; } .fst-M { color: #e5c07b; } .fst-R, .fst-C { color: #79c0ff; }
 table.rel { border-collapse: collapse; }
-table.rel td { padding: 0 8px 0 0; }
+table.rel td { padding: 0 8px 0 0; white-space: nowrap; }
 .cherry { color: #ffb3b3; }
 .hint { margin-top: 8px; font-size: 11px; color: var(--muted); }
 .uniq-list { list-style: none; padding: 0; margin: 0; }

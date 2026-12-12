@@ -125,7 +125,9 @@
         S.releases = m;
         if (m.hash === S.selected && detailsMode === 'commit') {
           const box = el.details.querySelector('#relMatrix');
-          if (box) box.innerHTML = releasesHtml(m.releases);
+          if (box && m.releases) box.innerHTML = releasesHtml(m.releases);
+          const cell = el.details.querySelector('#inMainCell');
+          if (cell && m.mainStatus && S.lastCommit) cell.innerHTML = inMainHtml(S.lastCommit, m.mainStatus);
         }
         break;
       case 'branchDetails':
@@ -452,6 +454,7 @@
     if (!list) return '<span class="muted">checking…</span>';
     if (!list.length) return '<i class="muted">no branch matches the highlight pattern</i>';
     const label = { contains: '<span class="ok">✔ contains</span>', cherry: '<span class="cherry">🍒 via cherry-pick</span>', missing: '<span class="no">✘ missing</span>', unknown: '<span class="muted">? (merge/root)</span>' };
+    const via = (r) => (r.state === 'cherry' && r.via ? ` <span class="muted">as</span> <a class="hash" data-jump="${r.via}" title="Go to ${r.via}">${short(r.via)}</a>` : '');
     const c = S.lastCommit;
     const pick = (r) => {
       // Offer the command where the commit is not in the branch yet (root commits can't be cherry-picked).
@@ -461,8 +464,17 @@
       return `<button class="mini" data-copy="${esc(cmd)}" title="Copy: ${esc(cmd)}">copy cherry-pick</button>`;
     };
     return `<table class="rel">${list
-      .map((r) => `<tr><td>${chip(keyForRef(r.name), r.name)}</td><td>${label[r.state] || r.state}</td><td>${pick(r)}</td></tr>`)
+      .map((r) => `<tr><td>${chip(keyForRef(r.name), r.name)}</td><td>${label[r.state] || r.state}${via(r)}</td><td>${pick(r)}</td></tr>`)
       .join('')}</table>`;
+  }
+
+  /** "In <focus>?": in its history, or only its change via cherry-pick (`st` arrives later). */
+  function inMainHtml(m, st) {
+    if (m.inMain == null) return '—';
+    if (m.inMain) return '<span class="ok">✔ yes</span>';
+    if (st && st.state === 'cherry')
+      return `<span class="cherry">🍒 via cherry-pick</span>${st.via ? ` <span class="muted">as</span> ${hashLink(st.via)}` : ' <span class="muted">(equivalent patch)</span>'}`;
+    return '<span class="no">✘ no</span>';
   }
 
   function renderCommitDetails(m) {
@@ -476,7 +488,9 @@
       ...(S.merges || []).filter((x) => x.fork === m.hash).map((x) => chip('m:' + x.id, mergeLabel(x), ` <span class="muted">merged ${fmtDay(x.mergeDate)}</span>`)),
     ];
     const parents = m.parents.length ? m.parents.map(hashLink).join(' ') : '<i>none (root commit)</i>';
-    const inMain = m.inMain == null ? '—' : m.inMain ? `<span class="ok">✔ yes</span>` : `<span class="no">✘ no</span>`;
+    const st = S.releases && S.releases.hash === m.hash ? S.releases.mainStatus : null;
+    const inMain = inMainHtml(m, st);
+    const picked = (m.cherryPickedFrom || []).map(hashLink).join(' ');
     const branchChips = m.branches.length ? m.branches.map((b) => chip(keyForRef(b), b)).join('') : '<i>no branch</i>';
     showDetails(`
       <div class="d-head">
@@ -491,7 +505,8 @@
             <tr><td>Author</td><td>${esc(m.author)} &lt;${esc(m.authorEmail)}&gt; · ${fmtDate(m.authorDate)}</td></tr>
             ${m.committer !== m.author || m.commitDate !== m.authorDate ? `<tr><td>Committer</td><td>${esc(m.committer)} · ${fmtDate(m.commitDate)}</td></tr>` : ''}
             <tr><td>Parents</td><td>${parents}</td></tr>
-            <tr><td>In ${fn}?</td><td>${inMain}</td></tr>
+            <tr><td>In ${fn}?</td><td id="inMainCell">${inMain}</td></tr>
+            ${picked ? `<tr><td title="From the (cherry picked from commit …) line added by git cherry-pick -x">Cherry-picked from</td><td>${picked}</td></tr>` : ''}
             ${m.firstTag ? `<tr><td>First tag containing it</td><td><span class="ref ref-tag">🏷 ${esc(m.firstTag)}</span>${m.tagCount > 1 ? ` <span class="muted">(+${m.tagCount - 1} tags)</span>` : ''}</td></tr>` : ''}
             <tr><td>Branches forked here</td><td><div class="chips">${born.join('') || '<i>none</i>'}</div></td></tr>
             ${hasPattern ? `<tr><td title="Branches matching highlightPattern">Releases / hotfix</td><td id="relMatrix">${releasesHtml(rel)}</td></tr>` : ''}
