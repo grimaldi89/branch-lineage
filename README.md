@@ -1,0 +1,94 @@
+# Branch Lineage
+
+[![CI](https://github.com/grimaldi89/branch-lineage/actions/workflows/ci.yml/badge.svg)](https://github.com/grimaldi89/branch-lineage/actions/workflows/ci.yml)
+
+A full graph of every branch in your repository (local, remote and tags), built to answer three questions:
+
+- **Where did this branch fork from?** The real fork point, even after `main` has been merged into the branch.
+- **What has already come back to `main`?** Including branches that were deleted, rebuilt from their merge commit.
+- **Has this hotfix reached every release?** Branch by branch: contained, applied via cherry-pick, or missing.
+
+It was designed for the *emergency release* flow, where a branch is cut from `main` at the last commit that went to production and is shipped straight to prod.
+
+![Branch Lineage](docs/screenshot.png)
+
+## Opening it
+
+- Command Palette: **Branch Lineage: Open Branch Graph**
+- Or click **Branch Lineage** in the status bar, or the icon in the Source Control view title.
+
+## What you see
+
+**Graph (center)**
+- The **focus branch** (`origin/main` by default) always sits in the leftmost column, in green.
+- Badges: local branch (blue), remote (purple), tag (yellow), focus (green) and emergency branches (red, defined by a configurable pattern).
+- `⑂N` marks a commit that N branches fork from.
+- **Click a hash** to copy the full hash. Right-click a row to copy the full or short hash, the message, or a branch name.
+- The same menu has **Copy command: create branch here**, which copies `git switch -c BRANCH-NAME <hash>` (or `git branch …`, without switching) for you to paste into a terminal. The extension never runs it.
+- `Ctrl+C` copies the selected commit's hash; ↑/↓ navigate and `Ctrl+F` opens search.
+
+**Focus + branch list (left)**
+- The **Focus** selector sets the reference branch. By default it **follows the current checkout**: on `main`, the list shows everything that forked from `main`, and it reloads by itself when you switch branches. You can also pin a branch such as `origin/main`.
+- **Open:** branches with commits that are not in the focus branch yet. Each one shows its fork point (`⑂ hash` + date + nearest tag), `↑` commits only on the branch and `↓` focus commits the branch is missing.
+- **Merged:** branches that came back into the focus branch through a merge commit, **including deleted ones**. Those are rebuilt from the merge, and the name comes from the message (`Merge branch 'x'`, `Merge pull request #N from ...`, Gitea's `Merge pull request 'title' (#N) from x into main`, etc.). Each one shows where it forked from, when it was merged and how many commits it brought in.
+- **Already contained (no merge commit):** branches integrated by fast-forward or rebase.
+- Branches matching the emergency pattern are pinned to the top.
+- Branches that were *squash merged* leave no branching trace in git, so they don't show up as merged.
+- Click a branch to highlight it: its unique commits stand out, the rest of the graph is dimmed and the fork point gets an orange ring.
+
+**Details panel (bottom)**
+- **Commit:** parents (clickable), whether it is already in the focus branch, the first tag that contains it (handy when deploys create tags), the **branches forked from it**, the branches that contain it and the changed files.
+- **Changed files:** click a file to open a **side-by-side diff** against the first parent (read-only). The **open** button opens the current version of the file. Renames, added, deleted and binary files are identified.
+- **Releases / hotfix:** for each branch matching the emergency pattern, shows whether the selected commit **is already in it** (✔), **was applied via cherry-pick** (🍒, equivalent patch) or **is still missing** (✘). Answers "has this hotfix gone to every release?". Merge commits only show ✔ or `?`, because a cherry-picked merge can't be compared.
+- **Branch:** tip, fork point, comparison with the focus branch and the list of unique commits. Commits marked 🍒 already have an equivalent patch in the focus branch (for example, a hotfix brought back by cherry-pick).
+
+**Open on remote**
+- **open on remote** buttons in the details panel and context menu items open the commit, branch, merge commit or **pull request** in your browser. The PR number comes from the message: `Merge pull request #N`, Gitea's `'title' (#N)`, squash `(#N)`, etc.
+- The web URL is inferred from the remote (`https://…`, `git@host:owner/repo`, `ssh://…`). If the remote is an `~/.ssh/config` alias (e.g. `gitea:owner/repo.git`), set `branchLineage.remoteWebUrl`.
+- Supported URL formats: Gitea/Forgejo (default), GitHub, GitLab and Bitbucket (`branchLineage.remoteProvider`).
+
+## How the fork point is computed
+
+We follow the branch's main line (*first-parent*) from its tip until we reach the first commit that also exists in the focus branch. This stays correct even if `main` was merged into the branch later on, unlike `merge-base`, which would then point to the most recent merge.
+
+## Settings (`branchLineage.*`)
+
+| Setting | Default | Description |
+|---|---|---|
+| `focusBranch` | current checkout | Focus branch. Can also be changed with the **Focus** selector in the toolbar. |
+| `mergedHistory` | 300 | How many recent merges of the focus branch are analyzed. |
+| `maxCommits` | 3000 | Commits per batch; use **Load more commits** to fetch the next batch. |
+| `showRemoteBranches` | true | Include `origin/*`. |
+| `showTags` | true | Include tags. |
+| `highlightPattern` | `hotfix\|emergenc\|release\|urgent` | Regex for emergency branches (also defines the rows of the Releases / hotfix matrix). |
+| `remoteWebUrl` | inferred | Repository web URL for **Open on remote**, e.g. `http://gitea.example.com:3000/owner/repo`. |
+| `remoteProvider` | `auto` | URL format: `gitea`, `github`, `gitlab`, `bitbucket`. |
+| `showStatusBarItem` | true | Show the status bar shortcut. |
+
+The extension only reads the repository: it never checks out, resets or pushes. The only command that changes anything is **Fetch** (`git fetch --all --prune`), which updates remote branches.
+
+## Installation
+
+Search for **Branch Lineage** in the Extensions view of VS Code (Marketplace) or of compatible editors (Open VSX: VSCodium, Cursor, etc.).
+
+Requirements: VS Code 1.75 or newer and `git` installed on the machine where the project lives. With git 2.41 or newer, the ↑/↓ counts for all branches come from a single `git for-each-ref`; older versions fall back to one call per branch.
+
+> **WSL, Remote SSH and containers:** the extension runs on the project side. Install it *while the window is connected* to that environment.
+
+> **Coming from "Git Fork Graph"?** It's the same extension under a new name. Your `gitForkGraph.*` settings are copied to `branchLineage.*` on first activation. Uninstall the old version.
+
+## Development
+
+There are no dependencies and no build step. Open this folder in VS Code and press **F5** (Extension Development Host).
+
+```bash
+node test/run.js                       # tests: create a temporary git repository and exercise the backend
+npx @vscode/vsce package               # builds branch-lineage-<version>.vsix
+python3 scripts/build_vsix.py          # alternative without node
+```
+
+CI (GitHub Actions) runs the tests on Linux, Windows and macOS and packages the `.vsix`. Pushing a `v*` tag publishes to the Marketplace and Open VSX (see [.github/workflows/publish.yml](.github/workflows/publish.yml)).
+
+## License
+
+[MIT](LICENSE)

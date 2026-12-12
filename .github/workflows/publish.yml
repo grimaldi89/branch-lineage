@@ -1,0 +1,44 @@
+name: Publish
+
+# Triggered by a version tag, e.g.: git tag v0.2.0 && git push github v0.2.0
+#
+# VS Code Marketplace: Trusted Publishing (OIDC), no stored token.
+#   On https://marketplace.visualstudio.com/manage → publisher → Trusted Publishing → Create:
+#   owner "grimaldi89", repository "branch-lineage", workflow "publish.yml", environment empty.
+#   (Azure DevOps global PATs were retired on 2026-12-01.)
+#
+# Open VSX (optional): repository secret OVSX_PAT with an open-vsx.org access token.
+# If it is missing, that step is skipped.
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release
+      id-token: write # OIDC token for Marketplace Trusted Publishing
+    env:
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Tag matches package.json version
+        run: |
+          v=$(node -p "require('./package.json').version")
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match package.json version v$v"; exit 1; }
+      - run: node test/run.js
+      - run: npx --yes @vscode/vsce@latest package --out branch-lineage.vsix
+      - name: VS Code Marketplace
+        run: npx --yes @vscode/vsce@latest publish --packagePath branch-lineage.vsix --oidc
+      - name: Open VSX
+        if: env.OVSX_PAT != ''
+        run: npx --yes ovsx publish branch-lineage.vsix -p "$OVSX_PAT"
+      - name: Attach .vsix to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" branch-lineage.vsix --generate-notes --verify-tag
