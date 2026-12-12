@@ -12,6 +12,16 @@ It was designed for the *emergency release* flow, where a branch is cut from `ma
 
 ![Branch Lineage](docs/screenshot.png)
 
+## How it compares
+
+Branch Lineage is a companion to a git graph, not a replacement. Keep using [Git Graph](https://marketplace.visualstudio.com/items?itemName=mhutchie.git-graph), [GitLens](https://marketplace.visualstudio.com/items?itemName=eamodio.gitlens) or VS Code's built-in Source Control Graph to browse history and run git operations; use Branch Lineage for the questions a graph leaves to you:
+
+| Question | With a regular git graph | With Branch Lineage |
+|---|---|---|
+| Where did this branch fork from? | Follow the lines by eye, or use `merge-base`, which moves to the latest merge once `main` is merged into the branch | The fork point along the branch's first-parent line, which stays put; nearest tag and date included |
+| Which branches were merged, including deleted ones? | A deleted branch leaves only its merge commit behind | Rebuilt from merge commits: name, pull request, fork point, merge date and commit count |
+| Has this hotfix reached every release? | Check each branch (`git branch --contains`), and spot cherry-picks yourself | One matrix: contains / via cherry-pick (with the equivalent commit) / missing, plus the command to fix a missing one |
+
 ## Opening it
 
 - Command Palette: **Branch Lineage: Open Branch Graph**
