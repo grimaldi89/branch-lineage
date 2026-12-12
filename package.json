@@ -1,8 +1,8 @@
 {
   "name": "branch-lineage",
   "displayName": "Branch Lineage",
-  "description": "See where every branch forked from, which branches were merged back (even deleted ones), and whether a hotfix has reached every release.",
-  "version": "0.2.1",
+  "description": "The questions a git graph leaves to you: where each branch forked from, which branches were merged back (even deleted ones), and whether a hotfix has reached every release.",
+  "version": "0.2.2",
   "publisher": "grimaldi89",
   "license": "MIT",
   "icon": "media/icon.png",
