@@ -24,7 +24,7 @@ It was designed for the *emergency release* flow, where a branch is cut from `ma
 - Badges: local branch (blue), remote (purple), tag (yellow), focus (green) and emergency branches (red, defined by a configurable pattern).
 - `⑂N` marks a commit that N branches fork from.
 - **Click a hash** to copy the full hash. Right-click a row to copy the full or short hash, the message, or a branch name.
-- The same menu has **Copy command: create branch here**, which copies `git switch -c BRANCH-NAME <hash>` (or `git branch …`, without switching) for you to paste into a terminal. The extension never runs it.
+- The same menu has **Copy command: create branch here**, which copies `git switch -c BRANCH-NAME <hash>` (or `git branch …`, without switching), and **Copy command: cherry-pick this commit**, which copies `git cherry-pick -x <hash>` (with `-m 1` for merge commits). Paste them into a terminal: the extension never runs them.
 - `Ctrl+C` copies the selected commit's hash; ↑/↓ navigate and `Ctrl+F` opens search.
 
 **Focus + branch list (left)**
@@ -39,7 +39,7 @@ It was designed for the *emergency release* flow, where a branch is cut from `ma
 **Details panel (bottom)**
 - **Commit:** parents (clickable), whether it is already in the focus branch, the first tag that contains it (handy when deploys create tags), the **branches forked from it**, the branches that contain it and the changed files.
 - **Changed files:** click a file to open a **side-by-side diff** against the first parent (read-only). The **open** button opens the current version of the file. Renames, added, deleted and binary files are identified.
-- **Releases / hotfix:** for each branch matching the emergency pattern, shows whether the selected commit **is already in it** (✔), **was applied via cherry-pick** (🍒, equivalent patch) or **is still missing** (✘). Answers "has this hotfix gone to every release?". Merge commits only show ✔ or `?`, because a cherry-picked merge can't be compared.
+- **Releases / hotfix:** for each branch matching the emergency pattern, shows whether the selected commit **is already in it** (✔), **was applied via cherry-pick** (🍒, equivalent patch) or **is still missing** (✘). Answers "has this hotfix gone to every release?". Rows where it is missing have a **copy cherry-pick** button that copies `git switch <branch> && git cherry-pick -x <hash>`. Merge commits only show ✔ or `?`, because a cherry-picked merge can't be compared.
 - **Branch:** tip, fork point, comparison with the focus branch and the list of unique commits. Commits marked 🍒 already have an equivalent patch in the focus branch (for example, a hotfix brought back by cherry-pick).
 
 **Open on remote**
