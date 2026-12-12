@@ -445,12 +445,23 @@
     return `<div class="d-sub">${files.length} file(s) · <span class="add">+${add}</span> <span class="del">−${del}</span> <span class="muted">(click to view the diff)</span></div><ul class="file-list">${rows}</ul>`;
   }
 
+  /** `git cherry-pick` for a commit; merge commits need `-m 1` (apply against the first parent). */
+  const cherryPickCmd = (hash, parentCount) => `git cherry-pick -x ${parentCount > 1 ? '-m 1 ' : ''}${hash}`;
+
   function releasesHtml(list) {
     if (!list) return '<span class="muted">checking…</span>';
     if (!list.length) return '<i class="muted">no branch matches the highlight pattern</i>';
     const label = { contains: '<span class="ok">✔ contains</span>', cherry: '<span class="cherry">🍒 via cherry-pick</span>', missing: '<span class="no">✘ missing</span>', unknown: '<span class="muted">? (merge/root)</span>' };
+    const c = S.lastCommit;
+    const pick = (r) => {
+      // Offer the command where the commit is not in the branch yet (root commits can't be cherry-picked).
+      if (!c || !c.parents.length || (r.state !== 'missing' && r.state !== 'unknown')) return '';
+      const local = r.type === 'remote' ? r.name.replace(/^[^/]+\//, '') : r.name;
+      const cmd = `git switch ${local} && ${cherryPickCmd(c.hash, c.parents.length)}`;
+      return `<button class="mini" data-copy="${esc(cmd)}" title="Copy: ${esc(cmd)}">copy cherry-pick</button>`;
+    };
     return `<table class="rel">${list
-      .map((r) => `<tr><td>${chip(keyForRef(r.name), r.name)}</td><td>${label[r.state] || r.state}</td></tr>`)
+      .map((r) => `<tr><td>${chip(keyForRef(r.name), r.name)}</td><td>${label[r.state] || r.state}</td><td>${pick(r)}</td></tr>`)
       .join('')}</table>`;
   }
 
@@ -801,6 +812,7 @@
       '-',
       { label: 'Copy command: create branch here and switch to it', run: () => copy(`git switch -c BRANCH-NAME ${c.h}`) },
       { label: 'Copy command: create branch here only', run: () => copy(`git branch BRANCH-NAME ${c.h}`) },
+      ...(c.p.length ? [{ label: 'Copy command: cherry-pick this commit', run: () => copy(cherryPickCmd(c.h, c.p.length)) }] : []),
       '-',
       { label: 'Open commit on remote', run: () => openRemote('commit', c.h) },
     ];
