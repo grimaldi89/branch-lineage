@@ -14,6 +14,7 @@ const Module = require('module');
 
 // ---------- fake vscode ----------
 const calls = [];
+const answers = [];
 const posts = [];
 // package.json defaults (real VS Code applies them by itself)
 const config = {};
@@ -33,7 +34,11 @@ const vscodeMock = {
       onDidDispose: () => {},
       reveal: () => {},
     }),
-    showWarningMessage: async (...a) => calls.push(['warn', ...a]),
+    // Dialogs record the call and return the next queued answer (undefined = dismissed).
+    showWarningMessage: async (...a) => (calls.push(['warn', ...a]), answers.shift()),
+    showInformationMessage: async (...a) => (calls.push(['info', ...a]), answers.shift()),
+    showInputBox: async (o) => (calls.push(['input', o]), answers.shift()),
+    showQuickPick: async (items, o) => (calls.push(['pick', items, o]), answers.shift()),
     showErrorMessage: async (...a) => calls.push(['error', ...a]),
     setStatusBarMessage: () => {},
     withProgress: (_o, f) => f(),
@@ -45,7 +50,10 @@ const vscodeMock = {
         ? {
             get: (k, d) => (k in config ? config[k] : d),
             inspect: (k) => ({ globalValue: settings.branchLineage[1][k], workspaceValue: settings.branchLineage[2][k] }),
-            update: async (k, v, target) => (settings.branchLineage[target][k] = v),
+            update: async (k, v, target) => {
+              settings.branchLineage[target][k] = v;
+              config[k] = v;
+            },
           }
         : {
             get: () => undefined,
@@ -186,6 +194,16 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.strictEqual(T.parseMergeName("Merge pull request 'x' (#3) from someone:feat into main"), 'feat (PR #3)');
     assert.strictEqual(T.parseMergeName('Merge pull request #5 from org/feature/y'), 'feature/y (PR #5)');
     assert.strictEqual(T.parseMergeName("Merge branch 'release/1.2'"), 'release/1.2');
+  });
+  await test('splitRemote and configuredWebUrl', () => {
+    assert.deepStrictEqual(T.splitRemote('gitea:owner/repo.git'), { host: 'gitea', path: 'owner/repo' });
+    assert.deepStrictEqual(T.splitRemote('ssh://git@host:2222/g/r.git'), { host: 'host', path: 'g/r' });
+    assert.deepStrictEqual(T.splitRemote('https://h.com/o/r'), { host: 'h.com', path: 'o/r' });
+    assert.strictEqual(T.configuredWebUrl(' http://a/o/r ', 'origin'), 'http://a/o/r');
+    assert.strictEqual(T.configuredWebUrl({ origin: 'http://a/o/r' }, 'origin'), 'http://a/o/r');
+    assert.strictEqual(T.configuredWebUrl({ origin: 'http://a/o/r' }, 'github'), null);
+    assert.strictEqual(T.configuredWebUrl({ '*': 'http://b/o/r' }, 'github'), 'http://b/o/r');
+    assert.strictEqual(T.configuredWebUrl('', 'origin'), null);
   });
   await test('parseCherryPickedFrom', () => {
     const h = 'a'.repeat(40);
@@ -365,49 +383,121 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.strictEqual(await T.contentProvider.provideTextDocumentContent(r[2]), 'content that will be renamed\n'.repeat(5));
   });
 
+  // ssh -G with a private config, so aliases resolve the same way on every machine
+  const sshConfig = path.join(os.tmpdir(), `branch-lineage-ssh-${process.pid}`);
+  fs.writeFileSync(sshConfig, 'Host gh-work\n  HostName github.com\nHost gitea\n  HostName 10.0.0.5\n');
+  T.ssh.command = ['ssh', '-F', sshConfig];
+  let hasSsh = true;
+  try {
+    cp.execFileSync('ssh', ['-V'], { stdio: 'ignore' });
+  } catch (_) {
+    hasSsh = false;
+  }
+  const opened = () => calls.filter((c) => c[0] === 'open').map((c) => c[1]);
+  const reset = () => {
+    calls.length = 0;
+    answers.length = 0;
+  };
+
   await test('openRemote: warns when there is no remote', async () => {
-    calls.length = 0;
+    config.remoteWebUrl = ''; // the migration test above wrote one
+    reset();
     await panel.openRemote({ kind: 'commit', value: R.fix });
-    assert.match(calls[0][1], /no remote configured/);
+    assert.match(calls[0][1], /no remote/);
   });
 
-  await test('openRemote: ssh alias asks for remoteWebUrl', async () => {
+  await test('openRemote: self-hosted alias → guided setup, saved per remote, then opens directly', async () => {
     git(R.dir, 'remote', 'add', 'origin', 'gitea:owner/repo.git');
-    calls.length = 0;
+    git(R.dir, 'update-ref', 'refs/remotes/origin/hotfix/emerg-1', R.fix);
+    reset();
+    answers.push('Set web address', 'http://10.0.0.5:3000/owner/repo/', { label: 'Gitea / Forgejo', value: 'gitea' });
     await panel.openRemote({ kind: 'commit', value: R.fix });
-    assert.match(calls[0][1], /remoteWebUrl/);
-    assert.ok(!calls.some((c) => c[0] === 'open'));
+    const input = calls.find((c) => c[0] === 'input')[1];
+    assert.strictEqual(input.value, hasSsh ? 'https://10.0.0.5/owner/repo' : 'https://gitea/owner/repo', 'prefilled from ssh -G');
+    assert.strictEqual(input.validateInput('not a url') !== null, true);
+    assert.strictEqual(input.validateInput('http://10.0.0.5:3000/owner/repo'), null);
+    assert.deepStrictEqual(settings.branchLineage[2].remoteWebUrl, { origin: 'http://10.0.0.5:3000/owner/repo' });
+    assert.deepStrictEqual(opened(), [`http://10.0.0.5:3000/owner/repo/commit/${R.fix}`]);
+    reset();
+    await panel.openRemote({ kind: 'commit', value: R.fix });
+    assert.deepStrictEqual(calls.map((c) => c[0]), ['open'], 'no prompt the second time');
   });
 
-  await test('openRemote: configured remoteWebUrl (Gitea) — commit, PR and branch with upstream', async () => {
-    config.remoteWebUrl = 'http://10.0.0.5:3000/owner/repo';
-    // simulate origin/hotfix/emerg-1 as the local branch's upstream
-    git(R.dir, 'update-ref', 'refs/remotes/origin/hotfix/emerg-1', R.fix);
-    git(R.dir, 'branch', '-q', '--set-upstream-to=origin/hotfix/emerg-1', 'hotfix/emerg-1');
-    calls.length = 0;
+  await test('openRemote: setup can be dismissed or point to the docs', async () => {
+    config.remoteWebUrl = '';
+    reset();
+    await panel.openRemote({ kind: 'commit', value: R.fix }); // warning dismissed
+    assert.deepStrictEqual(opened(), []);
+    reset();
+    answers.push('How to configure');
     await panel.openRemote({ kind: 'commit', value: R.fix });
-    await panel.openRemote({ kind: 'pr', value: '7' });
+    assert.deepStrictEqual(opened(), ['https://github.com/grimaldi89/branch-lineage#open-on-remote-setup']);
+  });
+
+  await test('openRemote: remoteWebUrl as a plain string — commit, PR and branch with upstream', async () => {
+    config.remoteWebUrl = 'http://10.0.0.5:3000/owner/repo';
+    git(R.dir, 'branch', '-q', '--set-upstream-to=origin/hotfix/emerg-1', 'hotfix/emerg-1');
+    reset();
+    await panel.openRemote({ kind: 'commit', value: R.fix });
+    await panel.openRemote({ kind: 'pr', value: '7', ref: R.fix });
     await panel.openRemote({ kind: 'branch', value: 'hotfix/emerg-1' });
     await panel.openRemote({ kind: 'branch', value: 'origin/hotfix/emerg-1' });
-    config.remoteWebUrl = '';
-    assert.deepStrictEqual(
-      calls.filter((c) => c[0] === 'open').map((c) => c[1]),
-      [
-        `http://10.0.0.5:3000/owner/repo/commit/${R.fix}`,
-        'http://10.0.0.5:3000/owner/repo/pulls/7',
-        'http://10.0.0.5:3000/owner/repo/src/branch/hotfix/emerg-1',
-        'http://10.0.0.5:3000/owner/repo/src/branch/hotfix/emerg-1',
-      ]
-    );
+    assert.deepStrictEqual(opened(), [
+      `http://10.0.0.5:3000/owner/repo/commit/${R.fix}`,
+      'http://10.0.0.5:3000/owner/repo/pulls/7',
+      'http://10.0.0.5:3000/owner/repo/src/branch/hotfix/emerg-1',
+      'http://10.0.0.5:3000/owner/repo/src/branch/hotfix/emerg-1',
+    ]);
   });
 
-  await test('openRemote: GitHub https URL inferred', async () => {
+  await test('openRemote: branch that was never pushed', async () => {
+    reset();
+    await panel.openRemote({ kind: 'branch', value: 'feature/open' });
+    assert.deepStrictEqual(opened(), []);
+    assert.match(calls[0][1], /has not been pushed/);
+  });
+
+  await test('openRemote: GitHub URL inferred, no setup', async () => {
+    config.remoteWebUrl = '';
     git(R.dir, 'remote', 'set-url', 'origin', 'git@github.com:o/r.git');
-    calls.length = 0;
+    git(R.dir, 'update-ref', 'refs/remotes/origin/main', 'main');
+    reset();
     await panel.openRemote({ kind: 'branch', value: 'main' });
     assert.deepStrictEqual(calls.map((c) => c[1]), ['https://github.com/o/r/tree/main']);
   });
 
+  await test('openRemote: ssh alias of github.com resolves without setup', async () => {
+    if (!hasSsh) return console.log('    (skipped: ssh not available)');
+    git(R.dir, 'remote', 'set-url', 'origin', 'gh-work:o/r.git');
+    reset();
+    await panel.openRemote({ kind: 'branch', value: 'main' });
+    assert.deepStrictEqual(calls.map((c) => c[1]), ['https://github.com/o/r/tree/main']);
+  });
+
+  await test('openRemote: several remotes → the one that has the commit, else ask', async () => {
+    git(R.dir, 'remote', 'set-url', 'origin', 'git@github.com:o/r.git');
+    git(R.dir, 'remote', 'add', 'mirror', 'git@gitlab.com:o/r.git');
+    reset();
+    await panel.openRemote({ kind: 'commit', value: R.fix }); // only origin has it
+    assert.deepStrictEqual(calls.map((c) => c[0]), ['open']);
+    assert.deepStrictEqual(opened(), [`https://github.com/o/r/commit/${R.fix}`]);
+
+    git(R.dir, 'update-ref', 'refs/remotes/mirror/hotfix', R.fix); // now on both
+    reset();
+    answers.push({ name: 'mirror' });
+    await panel.openRemote({ kind: 'commit', value: R.fix });
+    const pick = calls.find((c) => c[0] === 'pick');
+    assert.deepStrictEqual(pick[1].map((i) => i.label).sort(), ['mirror', 'origin']);
+    assert.deepStrictEqual(opened(), [`https://gitlab.com/o/r/-/commit/${R.fix}`]);
+
+    const unpushed = git(R.dir, 'rev-parse', 'feature/open');
+    reset();
+    await panel.openRemote({ kind: 'commit', value: unpushed }); // dismissed
+    assert.match(calls.find((c) => c[0] === 'pick')[2].placeHolder, /not on any remote/);
+    assert.deepStrictEqual(opened(), []);
+  });
+
+  fs.rmSync(sshConfig, { force: true });
   try {
     fs.rmSync(R.dir, { recursive: true, force: true, maxRetries: 3 });
   } catch (_) {
