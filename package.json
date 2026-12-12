@@ -97,9 +97,15 @@
           "description": "Regular expression (case-insensitive) for branches to highlight and pin to the top of the list, e.g. emergency release branches. Also defines the rows of the Releases / hotfix matrix."
         },
         "branchLineage.remoteWebUrl": {
-          "type": "string",
+          "type": [
+            "string",
+            "object"
+          ],
           "default": "",
-          "description": "Web URL of the repository, used by 'Open on remote'. Empty = infer it from the remote URL (https/ssh). Required when the remote is an ~/.ssh/config alias. E.g. http://gitea.example.com:3000/owner/repo"
+          "additionalProperties": {
+            "type": "string"
+          },
+          "markdownDescription": "Web address of the repository, used by **Open on remote**. Usually not needed: it is inferred from the remote URL (https, ssh, and `~/.ssh/config` aliases of GitHub/GitLab/Bitbucket). Set it when the server can't be inferred, e.g. a self-hosted Gitea on a custom port. Either one address for every remote, `\"http://git.example.com:3000/owner/repo\"`, or one per remote, `{ \"origin\": \"http://git.example.com:3000/owner/repo\" }`. Branch Lineage offers to fill this in the first time it's needed."
         },
         "branchLineage.remoteProvider": {
           "type": "string",
@@ -111,7 +117,7 @@
             "bitbucket"
           ],
           "default": "auto",
-          "description": "URL format for commits, branches and pull requests. 'auto' infers it from the host name (github, gitlab, bitbucket); any other host is treated as Gitea/Forgejo."
+          "markdownDescription": "URL format for commits, branches and pull requests. 'auto' infers it from the host name (github, gitlab, bitbucket); any other host is treated as Gitea/Forgejo."
         },
         "branchLineage.showStatusBarItem": {
           "type": "boolean",

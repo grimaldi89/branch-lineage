@@ -91,6 +91,44 @@ function isRealHost(h) {
   return h === 'localhost' || h.includes('.') || /^[\d:]+$/.test(h);
 }
 
+/** Host and repository path of a remote URL (https, ssh://, scp-like), or null. */
+function splitRemote(url) {
+  if (!url) return null;
+  const u = url.trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  let m;
+  if ((m = u.match(/^(https?):\/\/(?:[^@/]+@)?([^/]+)\/(.+)$/))) return { host: m[2], path: m[3] };
+  if ((m = u.match(/^(?:ssh|git|git\+ssh):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/))) return { host: m[1], path: m[2] };
+  if ((m = u.match(/^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/))) return { host: m[1], path: m[2] };
+  return null;
+}
+
+/** Hosts whose web address is always https://<host>/<owner>/<repo>. */
+const WELL_KNOWN_HOSTS = /(^|\.)(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)$/i;
+
+/** Real host name behind an ~/.ssh/config alias, from `ssh -G <alias>`; null if ssh is unavailable. */
+const ssh = { command: ['ssh'] }; // tests point this at a private config file
+function sshHostname(alias) {
+  return new Promise((resolve) => {
+    cp.execFile(ssh.command[0], [...ssh.command.slice(1), '-G', alias], { timeout: 4000, windowsHide: true }, (err, out) => {
+      if (err) return resolve(null);
+      const m = String(out).match(/^hostname\s+(\S+)/m);
+      resolve(m ? m[1] : null);
+    });
+  });
+}
+
+/** branchLineage.remoteWebUrl is either a string (every remote) or { "<remote name>": "<url>" }. */
+function configuredWebUrl(setting, remote) {
+  if (typeof setting === 'string') return setting.trim() || null;
+  if (setting && typeof setting === 'object') {
+    const v = setting[remote] || setting['*'];
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
+  }
+  return null;
+}
+
+const SETUP_DOCS_URL = 'https://github.com/grimaldi89/branch-lineage#open-on-remote-setup';
+
 function detectProvider(webUrl, setting) {
   if (setting && setting !== 'auto') return setting;
   const host = (webUrl.match(/^https?:\/\/([^/]+)/) || [])[1] || '';
@@ -315,48 +353,153 @@ class GraphPanel {
     await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
   }
 
-  /** Repository web URL for the remote of the given branch (or origin). */
-  async remoteInfo(refName) {
-    const remotes = ((await this.git(['remote'], { allowFail: true })) || '').split('\n').filter(Boolean);
-    if (!remotes.length) return null;
-    let remote = remotes.includes('origin') ? 'origin' : remotes[0];
-    let branch = refName || null;
-    if (refName) {
-      const r = remotes.find((x) => refName.startsWith(x + '/'));
-      if (r) {
-        remote = r;
-        branch = refName.slice(r.length + 1);
-      } else {
-        const up = await this.git(['rev-parse', '--abbrev-ref', `refs/heads/${refName}@{upstream}`], { allowFail: true });
-        const upName = up && up.trim();
-        const ur = upName && remotes.find((x) => upName.startsWith(x + '/'));
-        if (ur) {
-          remote = ur;
-          branch = upName.slice(ur.length + 1);
-        }
-      }
-    }
-    const override = this.cfg().get('remoteWebUrl', '').trim();
-    const url = await this.git(['remote', 'get-url', remote], { allowFail: true });
-    const base = override || remoteToWebUrl(url);
-    return { remote, url: (url || '').trim(), branch, base, provider: base ? detectProvider(base, this.cfg().get('remoteProvider', 'auto')) : null };
+  async remoteNames() {
+    return ((await this.git(['remote'], { allowFail: true })) || '').split('\n').filter(Boolean);
   }
 
-  async openRemote({ kind, value, ref }) {
-    const info = await this.remoteInfo(kind === 'branch' ? value : ref);
-    if (!info) {
-      vscode.window.showWarningMessage('Branch Lineage: this repository has no remote configured.');
-      return;
+  /**
+   * Web address of a remote: from the setting, inferred from its URL, or through an ~/.ssh/config
+   * alias (`ssh -G`). When it can't be known, `guess` holds a starting point for the setup prompt.
+   */
+  async resolveRemote(name) {
+    const url = ((await this.git(['remote', 'get-url', name], { allowFail: true })) || '').trim();
+    let base = configuredWebUrl(this.cfg().get('remoteWebUrl', ''), name) || remoteToWebUrl(url);
+    let guess = null;
+    if (!base) {
+      const parts = splitRemote(url);
+      if (parts) {
+        const real = await sshHostname(parts.host);
+        if (real && WELL_KNOWN_HOSTS.test(real)) base = `https://${real}/${parts.path}`;
+        else guess = `https://${real || parts.host}/${parts.path}`;
+      }
     }
-    if (!info.base) {
-      const pick = await vscode.window.showWarningMessage(
-        `Branch Lineage: could not infer the web URL of remote "${info.remote}" (${info.url}). Set branchLineage.remoteWebUrl, e.g. http://server:3000/owner/repo`,
-        'Configure'
+    return { name, url, base, guess, provider: base ? detectProvider(base, this.cfg().get('remoteProvider', 'auto')) : null };
+  }
+
+  /** Remote and remote-side name of a branch: `origin/x` → origin, a local branch → its upstream. */
+  async branchRemote(refName, remotes) {
+    const direct = remotes.find((r) => refName.startsWith(r + '/'));
+    if (direct) return { remote: direct, branch: refName.slice(direct.length + 1) };
+    const up = await this.git(['rev-parse', '--abbrev-ref', `refs/heads/${refName}@{upstream}`], { allowFail: true });
+    const upName = up && up.trim();
+    const ur = upName && remotes.find((r) => upName.startsWith(r + '/'));
+    if (ur) return { remote: ur, branch: upName.slice(ur.length + 1) };
+    // No upstream: a remote branch with the same name still counts.
+    for (const r of remotes) {
+      if ((await this.git(['rev-parse', '--verify', '-q', `refs/remotes/${r}/${refName}`], { allowFail: true })) !== null) return { remote: r, branch: refName };
+    }
+    return { remote: null, branch: refName };
+  }
+
+  /**
+   * Which remote to open a commit on: the only remote, or the only one whose branches contain it.
+   * Otherwise ask, with the last choice first.
+   */
+  async pickRemote(remotes, hash) {
+    if (remotes.length === 1) return remotes[0];
+    let candidates = remotes;
+    let notPushed = false;
+    if (hash) {
+      const out = await this.git(['branch', '-r', '--contains', hash, '--format=%(refname:short)'], { allowFail: true });
+      const has = new Set(
+        (out || '')
+          .split('\n')
+          .map((l) => remotes.find((r) => l.trim().startsWith(r + '/')))
+          .filter(Boolean)
       );
-      if (pick) vscode.commands.executeCommand('workbench.action.openSettings', 'branchLineage.remoteWebUrl');
+      if (has.size === 1) return [...has][0];
+      if (has.size > 1) candidates = remotes.filter((r) => has.has(r));
+      else notPushed = true;
+    }
+    const key = `remote:${this.root}`;
+    const last = this.context.workspaceState.get(key);
+    const infos = await Promise.all(candidates.map((r) => this.resolveRemote(r)));
+    infos.sort((a, b) => (b.name === last) - (a.name === last));
+    const pick = await vscode.window.showQuickPick(
+      infos.map((i) => ({ label: i.name, description: i.base || 'web address not set yet', detail: i.url, name: i.name })),
+      {
+        title: 'Branch Lineage: open on which remote?',
+        placeHolder: notPushed ? 'This commit is not on any remote branch yet; it may not have been pushed' : 'The commit is on more than one remote',
+      }
+    );
+    if (!pick) return null;
+    await this.context.workspaceState.update(key, pick.name);
+    return pick.name;
+  }
+
+  /** Asks for a remote's web address once and saves it for this workspace. */
+  async setupRemote(info) {
+    const choice = await vscode.window.showWarningMessage(
+      `Branch Lineage: can't tell the web address of remote "${info.name}" (${info.url}). Set it once for this repository?`,
+      'Set web address',
+      'How to configure'
+    );
+    if (choice === 'How to configure') {
+      await vscode.env.openExternal(vscode.Uri.parse(SETUP_DOCS_URL, true));
+      return null;
+    }
+    if (choice !== 'Set web address') return null;
+    const input = await vscode.window.showInputBox({
+      title: `Branch Lineage: web address of remote "${info.name}"`,
+      prompt: `The repository page as you open it in the browser (remote URL: ${info.url})`,
+      value: info.guess || '',
+      placeHolder: 'https://git.example.com/owner/repo',
+      ignoreFocusOut: true,
+      validateInput: (v) => (/^https?:\/\/[^/\s]+\/\S+$/.test(v.trim()) ? null : 'Enter the full address, e.g. https://git.example.com/owner/repo'),
+    });
+    if (!input) return null;
+    const url = input.trim().replace(/\/+$/, '').replace(/\.git$/, '');
+    const cfg = this.cfg();
+    const target = vscode.workspace.workspaceFolders ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+    const host = (url.match(/^https?:\/\/([^/]+)/) || [])[1] || '';
+    if (cfg.get('remoteProvider', 'auto') === 'auto' && !/github|gitlab|bitbucket/i.test(host)) {
+      const p = await vscode.window.showQuickPick(
+        [
+          { label: 'Gitea / Forgejo', value: 'gitea' },
+          { label: 'GitLab (self-hosted)', value: 'gitlab' },
+          { label: 'GitHub Enterprise', value: 'github' },
+          { label: 'Bitbucket', value: 'bitbucket' },
+        ],
+        { title: `Branch Lineage: which server is ${host}?`, placeHolder: 'Used to build commit, branch and pull request links' }
+      );
+      if (!p) return null;
+      if (p.value !== 'gitea') await cfg.update('remoteProvider', p.value, target);
+    }
+    const current = (cfg.inspect('remoteWebUrl') || {})[target === vscode.ConfigurationTarget.Workspace ? 'workspaceValue' : 'globalValue'];
+    const map = current && typeof current === 'object' ? { ...current } : typeof current === 'string' && current.trim() ? { '*': current.trim() } : {};
+    map[info.name] = url;
+    await cfg.update('remoteWebUrl', map, target);
+    vscode.window.showInformationMessage(
+      `Branch Lineage: saved the web address of "${info.name}" in ${target === vscode.ConfigurationTarget.Workspace ? "this workspace's settings (.vscode/settings.json)" : 'your user settings'}.`
+    );
+    return url;
+  }
+
+  async openRemote({ kind, value, ref, hash }) {
+    const remotes = await this.remoteNames();
+    if (!remotes.length) {
+      vscode.window.showWarningMessage('Branch Lineage: this repository has no remote, so there is no web page to open.');
       return;
     }
-    const target = buildWebUrl(info.base, info.provider, kind, kind === 'branch' ? info.branch : value);
+    let remote;
+    let branch = null;
+    if (kind === 'branch') {
+      ({ remote, branch } = await this.branchRemote(value, remotes));
+      if (!remote) {
+        vscode.window.showInformationMessage(`Branch Lineage: "${value}" has not been pushed to any remote yet.`);
+        return;
+      }
+    } else {
+      remote = await this.pickRemote(remotes, hash || (kind === 'commit' ? value : ref));
+      if (!remote) return;
+    }
+    const info = await this.resolveRemote(remote);
+    if (!info.base) {
+      info.base = await this.setupRemote(info);
+      if (!info.base) return;
+      info.provider = detectProvider(info.base, this.cfg().get('remoteProvider', 'auto'));
+    }
+    const target = buildWebUrl(info.base, info.provider, kind, kind === 'branch' ? branch : value);
     await vscode.env.openExternal(vscode.Uri.parse(target, true));
   }
 
@@ -914,5 +1057,5 @@ module.exports = {
   activate,
   deactivate,
   // used by the tests (test/run.js)
-  _test: { GraphPanel, migrateLegacySettings, parseCherryPickedFrom, parseMergeName, parsePrNumber, remoteToWebUrl, detectProvider, buildWebUrl, parseFileChanges, contentProvider, revisionUri },
+  _test: { GraphPanel, migrateLegacySettings, parseCherryPickedFrom, splitRemote, configuredWebUrl, ssh, parseMergeName, parsePrNumber, remoteToWebUrl, detectProvider, buildWebUrl, parseFileChanges, contentProvider, revisionUri },
 };

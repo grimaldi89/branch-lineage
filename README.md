@@ -44,8 +44,33 @@ It was designed for the *emergency release* flow, where a branch is cut from `ma
 
 **Open on remote**
 - **open on remote** buttons in the details panel and context menu items open the commit, branch, merge commit or **pull request** in your browser. The PR number comes from the message: `Merge pull request #N`, Gitea's `'title' (#N)`, squash `(#N)`, etc.
-- The web URL is inferred from the remote (`https://…`, `git@host:owner/repo`, `ssh://…`). If the remote is an `~/.ssh/config` alias (e.g. `gitea:owner/repo.git`), set `branchLineage.remoteWebUrl`.
-- Supported URL formats: Gitea/Forgejo (default), GitHub, GitLab and Bitbucket (`branchLineage.remoteProvider`).
+- With several remotes, a commit opens on the remote that has it; if more than one does, you pick (the last choice comes first). A branch opens on its upstream.
+- Supported URL formats: Gitea/Forgejo, GitHub (and Enterprise), GitLab (and self-hosted) and Bitbucket.
+
+### Open on remote: setup
+
+Most repositories need no setup. The web address is inferred from the remote URL:
+
+| Remote URL | Opens |
+|---|---|
+| `https://github.com/owner/repo.git` | `https://github.com/owner/repo` |
+| `git@gitlab.com:group/repo.git`, `ssh://git@host/owner/repo.git` | `https://gitlab.com/group/repo`, `https://host/owner/repo` |
+| `~/.ssh/config` alias of GitHub, GitLab, Bitbucket or Codeberg, e.g. `github-work:owner/repo.git` | resolved with `ssh -G`: `https://github.com/owner/repo` |
+
+When it can't be inferred (typically a self-hosted server on a custom port, or an ssh alias of one), the first **Open on remote** asks for the address, prefilled with a best guess, asks which kind of server it is, and saves it in the workspace settings. You can also set it by hand in `.vscode/settings.json`:
+
+```jsonc
+{
+  // one address for every remote…
+  "branchLineage.remoteWebUrl": "http://git.example.com:3000/owner/repo",
+  // …or one per remote
+  "branchLineage.remoteWebUrl": { "origin": "http://git.example.com:3000/owner/repo" },
+  // only for servers whose name doesn't say it (github / gitlab / bitbucket); default: Gitea/Forgejo
+  "branchLineage.remoteProvider": "gitlab"
+}
+```
+
+> `.vscode/settings.json` is often committed. If the address is internal, keep it out of public repositories (for example, add the file to `.gitignore`) or use your user settings instead.
 
 ## How the fork point is computed
 
@@ -61,8 +86,8 @@ We follow the branch's main line (*first-parent*) from its tip until we reach th
 | `showRemoteBranches` | true | Include `origin/*`. |
 | `showTags` | true | Include tags. |
 | `highlightPattern` | `hotfix\|emergenc\|release\|urgent` | Regex for emergency branches (also defines the rows of the Releases / hotfix matrix). |
-| `remoteWebUrl` | inferred | Repository web URL for **Open on remote**, e.g. `http://gitea.example.com:3000/owner/repo`. |
-| `remoteProvider` | `auto` | URL format: `gitea`, `github`, `gitlab`, `bitbucket`. |
+| `remoteWebUrl` | inferred | Repository web address for **Open on remote**: one string, or one per remote. See [setup](#open-on-remote-setup). |
+| `remoteProvider` | `auto` | URL format: `gitea`, `github`, `gitlab`, `bitbucket`. `auto` decides by the server name. |
 | `showStatusBarItem` | true | Show the status bar shortcut. |
 
 The extension only reads the repository: it never checks out, resets or pushes. The only command that changes anything is **Fetch** (`git fetch --all --prune`), which updates remote branches.

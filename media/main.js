@@ -496,7 +496,7 @@
       <div class="d-head">
         <span class="d-title">Commit <code>${esc(m.hash)}</code></span>
         ${copyBtn(m.hash, 'copy hash')}${copyBtn(m.hash.slice(0, 8), 'copy short')}
-        ${remoteBtn('commit', m.hash)}${m.pr ? remoteBtn('pr', m.pr, null, `open PR #${m.pr}`) : ''}
+        ${remoteBtn('commit', m.hash)}${m.pr ? remoteBtn('pr', m.pr, m.hash, `open PR #${m.pr}`) : ''}
         <span class="spacer"></span><button class="mini" data-close>✕</button>
       </div>
       <div class="d-body">
@@ -742,7 +742,7 @@
     showDetails(`
       <div class="d-head">
         <span class="d-title">Branch <b class="${isSpecial(label) ? 'special-text' : ''}">${esc(label)}</b> <span class="pill merged">merged</span></span>
-        ${copyBtn(label, 'copy name')}${x.pr ? remoteBtn('pr', x.pr, null, `open PR #${x.pr}`) : ''}${remoteBtn('commit', x.merge, null, 'open merge on remote')}
+        ${copyBtn(label, 'copy name')}${x.pr ? remoteBtn('pr', x.pr, x.merge, `open PR #${x.pr}`) : ''}${remoteBtn('commit', x.merge, null, 'open merge on remote')}
         <span class="spacer"></span><button class="mini" data-clearsel>clear highlight</button><button class="mini" data-close>✕</button>
       </div>
       <div class="d-body">
@@ -832,7 +832,7 @@
       { label: 'Open commit on remote', run: () => openRemote('commit', c.h) },
     ];
     const pr = prNumber(c.s);
-    if (pr) items.push({ label: `Open PR #${pr} on remote`, run: () => openRemote('pr', pr) });
+    if (pr) items.push({ label: `Open PR #${pr} on remote`, run: () => openRemote('pr', pr, c.h) });
     const refs = S.refsByHash.get(c.h) || [];
     if (refs.length) {
       items.push('-');
@@ -863,7 +863,7 @@
     const focusable = isMerge ? x.refs[0] : x.name;
     items.push('-');
     if (focusable) items.push({ label: 'Open branch on remote', run: () => openRemote('branch', focusable) });
-    if (isMerge && x.pr) items.push({ label: `Open PR #${x.pr} on remote`, run: () => openRemote('pr', x.pr) });
+    if (isMerge && x.pr) items.push({ label: `Open PR #${x.pr} on remote`, run: () => openRemote('pr', x.pr, x.merge) });
     if (isMerge) items.push({ label: 'Open merge commit on remote', run: () => openRemote('commit', x.merge) });
     if (focusable) items.push('-', { label: `Focus on ${focusable}`, run: () => setFocus(focusable) });
     return items;
