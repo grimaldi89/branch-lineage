@@ -138,6 +138,7 @@ function makeRepo() {
 
   // fix brought back by cherry-pick; release/3.0 forks afterwards
   git(dir, 'cherry-pick', '-x', fix);
+  const picked = git(dir, 'rev-parse', 'HEAD');
   git(dir, 'branch', 'release/3.0');
 
   // commit with rename, delete, add and binary
@@ -168,7 +169,7 @@ function makeRepo() {
   git(dir, 'add', '.');
   git(dir, 'commit', '-q', '-m', 'work in progress');
   git(dir, 'checkout', '-q', 'main');
-  return { dir, root, fix, reorg, merge };
+  return { dir, root, fix, picked, reorg, merge };
 }
 
 function newPanel(dir) {
@@ -185,6 +186,11 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.strictEqual(T.parseMergeName("Merge pull request 'x' (#3) from someone:feat into main"), 'feat (PR #3)');
     assert.strictEqual(T.parseMergeName('Merge pull request #5 from org/feature/y'), 'feature/y (PR #5)');
     assert.strictEqual(T.parseMergeName("Merge branch 'release/1.2'"), 'release/1.2');
+  });
+  await test('parseCherryPickedFrom', () => {
+    const h = 'a'.repeat(40);
+    assert.deepStrictEqual(T.parseCherryPickedFrom(`fix\n\n(cherry picked from commit ${h})`), [h]);
+    assert.deepStrictEqual(T.parseCherryPickedFrom('plain message'), []);
   });
   await test('parsePrNumber', () => {
     assert.strictEqual(T.parsePrNumber("Merge pull request 'T' (#12) from a into main"), 12);
@@ -298,6 +304,27 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
       'release/2.0': 'missing',
       'release/3.0': 'cherry',
     });
+    assert.strictEqual(r.releases.find((x) => x.name === 'release/3.0').via, R.picked, 'equivalent commit found via the -x line');
+  });
+
+  await test('"In main?": not in history, but the change is there via cherry-pick', async () => {
+    posts.length = 0;
+    await panel.commitDetails(R.fix);
+    assert.strictEqual(lastPost('commitDetails').inMain, false);
+    assert.deepStrictEqual(lastPost('commitReleases').mainStatus, { state: 'cherry', via: R.picked });
+  });
+
+  await test('cherry-picked commit: shows its origin and finds the original in other branches', async () => {
+    posts.length = 0;
+    await panel.commitDetails(R.picked);
+    const d = lastPost('commitDetails');
+    assert.deepStrictEqual(d.cherryPickedFrom, [R.fix]);
+    assert.strictEqual(d.inMain, true);
+    const r = lastPost('commitReleases');
+    assert.strictEqual(r.mainStatus, null, 'already in main: no extra check');
+    const hot = r.releases.find((x) => x.name === 'hotfix/emerg-1');
+    assert.deepStrictEqual([hot.state, hot.via], ['cherry', R.fix]);
+    assert.strictEqual(r.releases.find((x) => x.name === 'release/2.0').state, 'missing');
   });
 
   await test('release matrix: merge is "unknown" when not contained', async () => {
@@ -307,13 +334,15 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.strictEqual(st['release/2.0'], 'unknown');
   });
 
-  await test('release matrix: empty pattern sends nothing', async () => {
+  await test('release matrix: empty pattern sends no matrix', async () => {
     const saved = config.highlightPattern;
     config.highlightPattern = '';
     posts.length = 0;
     await panel.commitDetails(R.fix);
     config.highlightPattern = saved;
-    assert.strictEqual(lastPost('commitReleases'), undefined);
+    const r = lastPost('commitReleases');
+    assert.strictEqual(r.releases, null, 'no matrix without a pattern');
+    assert.strictEqual(r.mainStatus.state, 'cherry', '"In main?" is still checked');
   });
 
   await test('openDiff: revision URIs and content', async () => {

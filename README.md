@@ -37,9 +37,9 @@ It was designed for the *emergency release* flow, where a branch is cut from `ma
 - Click a branch to highlight it: its unique commits stand out, the rest of the graph is dimmed and the fork point gets an orange ring.
 
 **Details panel (bottom)**
-- **Commit:** parents (clickable), whether it is already in the focus branch, the first tag that contains it (handy when deploys create tags), the **branches forked from it**, the branches that contain it and the changed files.
+- **Commit:** parents (clickable), whether it is already in the focus branch (or only its change, via cherry-pick, with a link to the equivalent commit), where it was cherry-picked from (the `-x` line), the first tag that contains it (handy when deploys create tags), the **branches forked from it**, the branches that contain it and the changed files.
 - **Changed files:** click a file to open a **side-by-side diff** against the first parent (read-only). The **open** button opens the current version of the file. Renames, added, deleted and binary files are identified.
-- **Releases / hotfix:** for each branch matching the emergency pattern, shows whether the selected commit **is already in it** (✔), **was applied via cherry-pick** (🍒, equivalent patch) or **is still missing** (✘). Answers "has this hotfix gone to every release?". Rows where it is missing have a **copy cherry-pick** button that copies `git switch <branch> && git cherry-pick -x <hash>`. Merge commits only show ✔ or `?`, because a cherry-picked merge can't be compared.
+- **Releases / hotfix:** for each branch matching the emergency pattern, shows whether the selected commit **is already in it** (✔), **was applied via cherry-pick** (🍒, equivalent patch, with the equivalent commit when `-x` was used) or **is still missing** (✘). Answers "has this hotfix gone to every release?". Rows where it is missing have a **copy cherry-pick** button that copies `git switch <branch> && git cherry-pick -x <hash>`. Merge commits only show ✔ or `?`, because a cherry-picked merge can't be compared.
 - **Branch:** tip, fork point, comparison with the focus branch and the list of unique commits. Commits marked 🍒 already have an equivalent patch in the focus branch (for example, a hotfix brought back by cherry-pick).
 
 **Open on remote**
