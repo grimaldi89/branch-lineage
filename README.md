@@ -87,7 +87,7 @@ npx @vscode/vsce package               # builds branch-lineage-<version>.vsix
 python3 scripts/build_vsix.py          # alternative without node
 ```
 
-CI (GitHub Actions) runs the tests on Linux, Windows and macOS and packages the `.vsix`. Pushing a `v*` tag publishes to the Marketplace and Open VSX (see [.github/workflows/publish.yml](.github/workflows/publish.yml)).
+CI (GitHub Actions) runs the tests on Linux, Windows and macOS and packages the `.vsix`. Branches, pull requests and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
