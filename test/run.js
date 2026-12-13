@@ -289,6 +289,16 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.deepStrictEqual(fast.sort(byName), slow.sort(byName));
   });
 
+  await test('branchDetails on the focus itself: tip and "contained", not empty', async () => {
+    await panel.branchDetails('main');
+    const d = lastPost('branchDetails');
+    assert.strictEqual(d.ref, 'main');
+    assert.deepStrictEqual(d.unique, []);
+    assert.ok(d.info, 'the focus has info even though it is not in the branch list');
+    assert.strictEqual(d.info.tip, graph.mainRef.hash);
+    assert.deepStrictEqual([d.info.ahead, d.info.behind, d.info.merged], [0, 0, true]);
+  });
+
   await test('Gitea merge: name, PR and deleted branch', () => {
     const m = br.merges.find((x) => x.merge === R.merge);
     assert.ok(m, 'merge found');
