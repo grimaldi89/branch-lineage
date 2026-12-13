@@ -54,6 +54,29 @@
         "icon": "$(type-hierarchy)"
       }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "branchLineage",
+          "title": "Branch Lineage",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "branchLineage": [
+        {
+          "id": "branchLineage.home",
+          "name": "Branch Lineage"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "branchLineage.home",
+        "contents": "See where each branch forked from, which branches came back to main (even deleted ones) and whether a fix has reached every release or hotfix branch.\n[Open Branch Graph](command:branchLineage.open)\nThe graph opens in an editor tab. Clicking the Branch Lineage icon opens it too.\n[Quick start](https://github.com/grimaldi89/branch-lineage#quick-start-shipping-a-fix-through-a-hotfix-branch)"
+      }
+    ],
     "menus": {
       "scm/title": [
         {
