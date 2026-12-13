@@ -861,20 +861,28 @@ class GraphPanel {
    * in either direction.
    */
   async patchStatus(ref, hash, parents, pickedFrom) {
-    // cherry does not compare merge commits or the root commit.
-    if (parents.length !== 1) return { state: 'unknown', via: null };
-    const ch = await this.git(['cherry', ref, hash, parents[0]], { allowFail: true });
-    if (ch === null) return { state: 'unknown', via: null };
-    if (!ch.trim().startsWith('-')) return { state: 'missing', via: null };
+    // 1. The -x line is proof on its own, even when the patch changed while resolving a conflict:
+    //    a commit in `ref` says it was picked from `hash`, or `hash` says it was picked from a commit in `ref`.
     const copy = await this.git(['log', ref, '-n1', '--format=%H', '-F', `--grep=(cherry picked from commit ${hash}`, '--'], { allowFail: true });
-    let via = copy && copy.trim() ? copy.trim() : null;
+    if (copy && copy.trim()) return { state: 'cherry', via: copy.trim() };
     for (const orig of pickedFrom) {
-      if (via) break;
       if ((await this.git(['merge-base', '--is-ancestor', orig, ref], { allowFail: true })) !== null) {
-        via = ((await this.git(['rev-parse', '--verify', '-q', `${orig}^{commit}`], { allowFail: true })) || '').trim() || null;
+        const via = ((await this.git(['rev-parse', '--verify', '-q', `${orig}^{commit}`], { allowFail: true })) || '').trim();
+        if (via) return { state: 'cherry', via };
       }
     }
-    return { state: 'cherry', via };
+    // 2. Same patch without -x. Patch ids don't cover merge commits or the root commit.
+    if (parents.length !== 1) return { state: 'unknown', via: null };
+    // `ref...hash ^parent` leaves `hash` alone on the right, so `=` marks it (it has an equivalent in ref)
+    // and the equivalent commit on the left.
+    const out = await this.git(['log', '--cherry-mark', '--left-right', '--no-merges', '--format=%m %H', `${ref}...${hash}`, `^${parents[0]}`, '--'], {
+      allowFail: true,
+    });
+    if (out === null) return { state: 'unknown', via: null };
+    const lines = out.split('\n').filter(Boolean);
+    if (!lines.includes(`= ${hash}`)) return { state: 'missing', via: null };
+    const eq = lines.find((l) => l.startsWith('= ') && l !== `= ${hash}`);
+    return { state: 'cherry', via: eq ? eq.slice(2) : null };
   }
 
   /**

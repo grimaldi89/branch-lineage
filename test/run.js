@@ -345,6 +345,67 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.strictEqual(r.releases.find((x) => x.name === 'release/2.0').state, 'missing');
   });
 
+  await test('cherry-pick into main: -x with a conflict, no -x, and no -x with a conflict', async () => {
+    // release/2.5 gets fixes; main moves on and receives them by cherry-pick in different ways
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'branch-lineage-pick-'));
+    git(dir, 'init', '-q', '-b', 'main');
+    git(dir, 'config', 'core.autocrlf', 'false');
+    for (const f of ['s', 'r', 'f', 'h', 'v']) write(dir, `${f}.txt`, `${f} 1\n`);
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'release 2.5.0');
+    git(dir, 'checkout', '-q', '-b', 'release/2.5');
+    const fix = (f, text, msg) => (write(dir, `${f}.txt`, text), git(dir, 'commit', '-q', '-am', msg), git(dir, 'rev-parse', 'HEAD'));
+    const A = fix('s', 's 1 fixed\n', 'fix A');
+    const B = fix('r', 'r 1 fixed\n', 'fix B');
+    const C = fix('f', 'f 1 fixed\n', 'fix C');
+    const D = fix('h', 'h 1 fixed\n', 'fix D');
+    const E = fix('v', 'v 2\n', 'fix E');
+    git(dir, 'checkout', '-q', 'main');
+    write(dir, 'f.txt', 'f 2\n');
+    write(dir, 'h.txt', 'h 2\n');
+    git(dir, 'commit', '-q', '-am', 'main changes f and h');
+    const pick = (h, x, resolved) => {
+      try {
+        git(dir, 'cherry-pick', ...(x ? ['-x'] : []), h);
+      } catch (_) {
+        // conflict: resolved by hand, so the patch differs from the original
+        write(dir, resolved[0], resolved[1]);
+        git(dir, 'add', '.');
+        cp.execFileSync('git', ['-c', 'core.editor=true', 'cherry-pick', '--continue'], { cwd: dir, stdio: 'ignore' });
+      }
+      return git(dir, 'rev-parse', 'HEAD');
+    };
+    const pA = pick(A, true);
+    const pB = pick(B, false);
+    const pC = pick(C, true, ['f.txt', 'f 2 fixed\n']);
+    pick(D, false, ['h.txt', 'h 2 fixed\n']);
+    const p = newPanel(dir);
+    await p.load({});
+    const status = async (h) => {
+      posts.length = 0;
+      await p.commitDetails(h);
+      const r = lastPost('commitReleases');
+      return [r.mainStatus.state, r.mainStatus.via];
+    };
+    assert.deepStrictEqual(await status(A), ['cherry', pA], '-x, clean');
+    assert.deepStrictEqual(await status(B), ['cherry', pB], 'no -x: same patch, equivalent commit found');
+    assert.deepStrictEqual(await status(C), ['cherry', pC], '-x with a conflict: the patch changed, the -x line still links them');
+    assert.deepStrictEqual(await status(D), ['missing', null], 'no -x and a different patch: nothing links them');
+    assert.deepStrictEqual(await status(E), ['missing', null], 'not picked');
+    // the other way around: from main's copy, the release matrix finds the original
+    for (const [copy, orig] of [[pA, A], [pB, B], [pC, C]]) {
+      posts.length = 0;
+      await p.commitDetails(copy);
+      const row = lastPost('commitReleases').releases.find((x) => x.name === 'release/2.5');
+      assert.deepStrictEqual([row.state, row.via], ['cherry', orig], `copy ${copy.slice(0, 7)}`);
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch (_) {
+      /* temporary */
+    }
+  });
+
   await test('release matrix: merge is "unknown" when not contained', async () => {
     posts.length = 0;
     await panel.commitDetails(R.merge);
