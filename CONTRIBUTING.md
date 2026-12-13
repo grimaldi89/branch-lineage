@@ -17,7 +17,7 @@ On both `dev` and `main`:
 
 - Changes only arrive through a pull request; direct pushes, force pushes and deleting the branch are blocked.
 - The pull request can only be merged when CI passes: **Tests** on Linux, Windows and macOS, and **Package .vsix** (the extension must package with the official `vsce`).
-- The branch must be up to date with its target before merging.
+- On `dev`, the branch must be up to date with `dev` before merging. `main` doesn't require it: every release merge leaves a merge commit on `main` that `dev` never receives, so `dev` would always look out of date. The pull request's CI still tests the result of merging into the current `main`.
 - Merge method: **merge commit** only. Branch Lineage itself rebuilds merged branches from merge commits; a squash would make the branch disappear from the graph. Merged branches are deleted automatically.
 
 On `main` only:

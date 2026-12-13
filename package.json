@@ -2,7 +2,7 @@
   "name": "branch-lineage",
   "displayName": "Branch Lineage",
   "description": "The questions a git graph leaves to you: where each branch forked from, which branches were merged back (even deleted ones), and whether a hotfix has reached every release.",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "publisher": "grimaldi89",
   "license": "MIT",
   "icon": "media/icon.png",

@@ -944,8 +944,20 @@ class GraphPanel {
       ref: refName,
       unique: (uniq || '').split('\n').filter(Boolean),
       cherryPicked,
-      info: this.branches.find((b) => b.name === refName) || null,
+      info: this.branches.find((b) => b.name === refName) || (await this.refInfo(ref, main)),
     });
+  }
+
+  /** Branch info for a ref left out of the analysis (the focus itself, for one). */
+  async refInfo(ref, main) {
+    const info = { name: ref.name, type: ref.type, tip: ref.hash, date: ref.date, ahead: 0, behind: 0, fork: null, merged: true };
+    const counts = await this.git(['rev-list', '--left-right', '--count', `${main}...${ref.full}`], { allowFail: true });
+    if (counts !== null) [info.behind, info.ahead] = counts.trim().split(/\s+/).map((n) => Number(n) || 0);
+    if (info.ahead) {
+      info.merged = false;
+      info.fork = (await this.forkOf(ref.full, main)).fork;
+    }
+    return info;
   }
 
   html(media) {
