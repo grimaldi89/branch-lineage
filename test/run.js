@@ -16,6 +16,8 @@ const Module = require('module');
 const calls = [];
 const answers = [];
 const posts = [];
+const treeViews = [];
+const registeredCommands = new Map();
 // package.json defaults (real VS Code applies them by itself)
 const config = {};
 for (const [k, v] of Object.entries(require('../package.json').contributes.configuration.properties)) config[k.replace('branchLineage.', '')] = v.default;
@@ -42,6 +44,13 @@ const vscodeMock = {
     showErrorMessage: async (...a) => calls.push(['error', ...a]),
     setStatusBarMessage: () => {},
     withProgress: (_o, f) => f(),
+    // used by activate()
+    createTreeView: (id, opts) => {
+      const view = { id, opts, listeners: [], onDidChangeVisibility: (f) => (view.listeners.push(f), { dispose() {} }), dispose() {} };
+      treeViews.push(view);
+      return view;
+    },
+    createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
   },
   workspace: {
     workspaceFolders: [{ uri: { fsPath: os.tmpdir() } }],
@@ -60,9 +69,15 @@ const vscodeMock = {
             inspect: (k) => ({ globalValue: settings[section][1][k], workspaceValue: settings[section][2][k] }),
             update: async () => {},
           },
+    registerTextDocumentContentProvider: () => ({ dispose() {} }),
+    onDidChangeConfiguration: () => ({ dispose() {} }),
   },
   ConfigurationTarget: { Global: 1, Workspace: 2 },
-  commands: { executeCommand: async (...a) => calls.push(['cmd', ...a]) },
+  StatusBarAlignment: { Left: 1, Right: 2 },
+  commands: {
+    executeCommand: async (...a) => calls.push(['cmd', ...a]),
+    registerCommand: (id, f) => (registeredCommands.set(id, f), { dispose() {} }),
+  },
   env: { openExternal: async (u) => calls.push(['open', u.toString()]), clipboard: { writeText: async () => {} } },
   extensions: { getExtension: () => undefined },
   ViewColumn: { Active: 1 },
@@ -561,6 +576,63 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     await panel.openRemote({ kind: 'commit', value: unpushed }); // dismissed
     assert.match(calls.find((c) => c[0] === 'pick')[2].placeHolder, /not on any remote/);
     assert.deepStrictEqual(opened(), []);
+  });
+
+  // ---------- manifest + activation ----------
+  await test('manifest: activity bar icon, view and welcome button are wired up', () => {
+    const root = path.join(__dirname, '..');
+    const c = require('../package.json').contributes;
+    const container = c.viewsContainers.activitybar.find((x) => x.id === 'branchLineage');
+    assert.ok(container, 'activity bar container');
+    const svg = fs.readFileSync(path.join(root, container.icon), 'utf8');
+    assert.match(svg, /^<svg[^>]*viewBox="0 0 24 24"/, 'a 24x24 SVG');
+    assert.doesNotMatch(svg, /(fill|stroke)="#/, 'monochrome: VS Code tints it, so no hard-coded colors');
+    assert.deepStrictEqual(c.views.branchLineage.map((v) => v.id), ['branchLineage.home']);
+    const welcome = c.viewsWelcome.find((w) => w.view === 'branchLineage.home');
+    const commands = [...welcome.contents.matchAll(/\(command:([\w.]+)\)/g)].map((m) => m[1]);
+    assert.deepStrictEqual(commands, ['branchLineage.open']);
+    for (const id of commands) assert.ok(c.commands.some((x) => x.command === id), `${id} is contributed`);
+    // every file package.json points to must ship in the .vsix (both packagers)
+    const ignore = fs.readFileSync(path.join(root, '.vscodeignore'), 'utf8');
+    const pyFiles = fs.readFileSync(path.join(root, 'scripts/build_vsix.py'), 'utf8').match(/^FILES = \[(.*)\]$/m)[1];
+    for (const f of [container.icon, require('../package.json').icon]) {
+      assert.ok(!ignore.split(/\r?\n/).some((l) => l.trim() && (l.trim() === f || l.trim() === path.dirname(f) + '/**')), `${f} not in .vscodeignore`);
+      assert.ok(pyFiles.includes(`"${f}"`), `${f} in scripts/build_vsix.py`);
+    }
+  });
+
+  await test('activate: clicking the activity bar icon opens the graph; restoring or hiding the view does not', async () => {
+    const { activate } = require('../extension.js');
+    const shown = [];
+    const origShow = T.GraphPanel.show;
+    const origFolders = vscodeMock.workspace.workspaceFolders;
+    T.GraphPanel.show = (_ctx, root) => shown.push(root);
+    vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: R.dir } }];
+    try {
+      const ctx = { subscriptions: [], extensionUri: { fsPath: path.join(__dirname, '..') }, workspaceState: { get() {}, update() {} } };
+      activate(ctx);
+      assert.ok(registeredCommands.has('branchLineage.open'));
+      const view = treeViews.find((v) => v.id === 'branchLineage.home');
+      assert.ok(view, 'tree view created');
+      assert.deepStrictEqual(await view.opts.treeDataProvider.getChildren(), [], 'empty, so the welcome content shows');
+      assert.ok(ctx.subscriptions.includes(view), 'disposed with the extension');
+
+      const settle = async () => {
+        for (let i = 0; i < 100 && !shown.length; i++) await new Promise((r) => setTimeout(r, 20));
+      };
+      await settle(); // activation alone (window restored with the view open) opens nothing
+      assert.deepStrictEqual(shown, []);
+      view.listeners.forEach((f) => f({ visible: false })); // view hidden
+      await settle();
+      assert.deepStrictEqual(shown, []);
+      view.listeners.forEach((f) => f({ visible: true })); // icon clicked
+      await settle();
+      assert.strictEqual(shown.length, 1);
+      assert.strictEqual(path.basename(shown[0]), path.basename(R.dir));
+    } finally {
+      T.GraphPanel.show = origShow;
+      vscodeMock.workspace.workspaceFolders = origFolders;
+    }
   });
 
   fs.rmSync(sshConfig, { force: true });
