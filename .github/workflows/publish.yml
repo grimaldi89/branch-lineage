@@ -38,6 +38,7 @@ jobs:
           v=$(node -p "require('./package.json').version")
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match package.json version v$v"; exit 1; }
       - run: node test/run.js
+      - run: node test/scenario.js
       - run: npx --yes @vscode/vsce@latest package --out branch-lineage.vsix
       - name: VS Code Marketplace
         run: npx --yes @vscode/vsce@latest publish --packagePath branch-lineage.vsix --oidc

@@ -924,6 +924,21 @@ class GraphPanel {
     ]);
     const cherryPicked = [];
     for (const line of (cherry || '').split('\n')) if (line.startsWith('- ')) cherryPicked.push(line.slice(2).trim());
+    // A commit picked with -x from a commit that is in the focus is there too, even when its patch differs
+    // (a conflict was resolved, or the focus changed lines around it).
+    const bodies = await this.git(['log', '--format=%H%x00%B%x1e', '-n', '2000', `${main}..${ref.full}`], { allowFail: true });
+    const marked = new Set(cherryPicked);
+    for (const rec of (bodies || '').split('\x1e')) {
+      const [h, body] = rec.replace(/^\s+/, '').split('\x00');
+      if (!h || marked.has(h)) continue;
+      for (const orig of parseCherryPickedFrom(body || '')) {
+        if ((await this.git(['merge-base', '--is-ancestor', orig, main], { allowFail: true })) !== null) {
+          cherryPicked.push(h);
+          marked.add(h);
+          break;
+        }
+      }
+    }
     this.post({
       type: 'branchDetails',
       ref: refName,
