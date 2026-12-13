@@ -2,7 +2,7 @@
   "name": "branch-lineage",
   "displayName": "Branch Lineage",
   "description": "The questions a git graph leaves to you: where each branch forked from, which branches were merged back (even deleted ones), and whether a hotfix has reached every release.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "publisher": "grimaldi89",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -34,11 +34,12 @@
     "hotfix",
     "release",
     "cherry-pick",
+    "backport",
     "merge"
   ],
   "main": "./extension.js",
   "scripts": {
-    "test": "node test/run.js",
+    "test": "node test/run.js && node test/scenario.js",
     "package": "npx --yes @vscode/vsce package"
   },
   "activationEvents": [
@@ -51,6 +52,29 @@
         "title": "Open Branch Graph",
         "category": "Branch Lineage",
         "icon": "$(type-hierarchy)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "branchLineage",
+          "title": "Branch Lineage",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "branchLineage": [
+        {
+          "id": "branchLineage.home",
+          "name": "Branch Lineage"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "branchLineage.home",
+        "contents": "See where each branch forked from, which branches came back to main (even deleted ones) and whether a fix has reached every release or hotfix branch.\n[Open Branch Graph](command:branchLineage.open)\nThe graph opens in an editor tab. Clicking the Branch Lineage icon opens it too.\n[Quick start](https://github.com/grimaldi89/branch-lineage#quick-start-shipping-a-fix-through-a-hotfix-branch)"
       }
     ],
     "menus": {
@@ -94,7 +118,7 @@
         "branchLineage.highlightPattern": {
           "type": "string",
           "default": "hotfix|emergenc|release|urgent",
-          "description": "Regular expression (case-insensitive) for branches to highlight and pin to the top of the list, e.g. emergency release branches. Also defines the rows of the Releases / hotfix matrix."
+          "description": "Regular expression (case-insensitive) for branches to highlight and pin to the top of the list, e.g. hotfix and release branches. Also defines the rows of the Releases / hotfix matrix."
         },
         "branchLineage.remoteWebUrl": {
           "type": [

@@ -861,20 +861,28 @@ class GraphPanel {
    * in either direction.
    */
   async patchStatus(ref, hash, parents, pickedFrom) {
-    // cherry does not compare merge commits or the root commit.
-    if (parents.length !== 1) return { state: 'unknown', via: null };
-    const ch = await this.git(['cherry', ref, hash, parents[0]], { allowFail: true });
-    if (ch === null) return { state: 'unknown', via: null };
-    if (!ch.trim().startsWith('-')) return { state: 'missing', via: null };
+    // 1. The -x line is proof on its own, even when the patch changed while resolving a conflict:
+    //    a commit in `ref` says it was picked from `hash`, or `hash` says it was picked from a commit in `ref`.
     const copy = await this.git(['log', ref, '-n1', '--format=%H', '-F', `--grep=(cherry picked from commit ${hash}`, '--'], { allowFail: true });
-    let via = copy && copy.trim() ? copy.trim() : null;
+    if (copy && copy.trim()) return { state: 'cherry', via: copy.trim() };
     for (const orig of pickedFrom) {
-      if (via) break;
       if ((await this.git(['merge-base', '--is-ancestor', orig, ref], { allowFail: true })) !== null) {
-        via = ((await this.git(['rev-parse', '--verify', '-q', `${orig}^{commit}`], { allowFail: true })) || '').trim() || null;
+        const via = ((await this.git(['rev-parse', '--verify', '-q', `${orig}^{commit}`], { allowFail: true })) || '').trim();
+        if (via) return { state: 'cherry', via };
       }
     }
-    return { state: 'cherry', via };
+    // 2. Same patch without -x. Patch ids don't cover merge commits or the root commit.
+    if (parents.length !== 1) return { state: 'unknown', via: null };
+    // `ref...hash ^parent` leaves `hash` alone on the right, so `=` marks it (it has an equivalent in ref)
+    // and the equivalent commit on the left.
+    const out = await this.git(['log', '--cherry-mark', '--left-right', '--no-merges', '--format=%m %H', `${ref}...${hash}`, `^${parents[0]}`, '--'], {
+      allowFail: true,
+    });
+    if (out === null) return { state: 'unknown', via: null };
+    const lines = out.split('\n').filter(Boolean);
+    if (!lines.includes(`= ${hash}`)) return { state: 'missing', via: null };
+    const eq = lines.find((l) => l.startsWith('= ') && l !== `= ${hash}`);
+    return { state: 'cherry', via: eq ? eq.slice(2) : null };
   }
 
   /**
@@ -916,6 +924,21 @@ class GraphPanel {
     ]);
     const cherryPicked = [];
     for (const line of (cherry || '').split('\n')) if (line.startsWith('- ')) cherryPicked.push(line.slice(2).trim());
+    // A commit picked with -x from a commit that is in the focus is there too, even when its patch differs
+    // (a conflict was resolved, or the focus changed lines around it).
+    const bodies = await this.git(['log', '--format=%H%x00%B%x1e', '-n', '2000', `${main}..${ref.full}`], { allowFail: true });
+    const marked = new Set(cherryPicked);
+    for (const rec of (bodies || '').split('\x1e')) {
+      const [h, body] = rec.replace(/^\s+/, '').split('\x00');
+      if (!h || marked.has(h)) continue;
+      for (const orig of parseCherryPickedFrom(body || '')) {
+        if ((await this.git(['merge-base', '--is-ancestor', orig, main], { allowFail: true })) !== null) {
+          cherryPicked.push(h);
+          marked.add(h);
+          break;
+        }
+      }
+    }
     this.post({
       type: 'branchDetails',
       ref: refName,
@@ -1030,6 +1053,17 @@ function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand('branchLineage.open', () => openGraph(context)),
     vscode.workspace.registerTextDocumentContentProvider(CONTENT_SCHEME, contentProvider)
+  );
+
+  // Activity bar: an empty view whose welcome content has an "Open Branch Graph" button.
+  // Clicking the icon also opens the graph (the graph itself is too wide for the sidebar).
+  const home = vscode.window.createTreeView('branchLineage.home', { treeDataProvider: { getChildren: () => [], getTreeItem: (x) => x } });
+  context.subscriptions.push(
+    home,
+    // only on a change: when VS Code restores a window with this view already open, don't pop the graph
+    home.onDidChangeVisibility((e) => {
+      if (e.visible) openGraph(context);
+    })
   );
 
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);

@@ -16,6 +16,8 @@ const Module = require('module');
 const calls = [];
 const answers = [];
 const posts = [];
+const treeViews = [];
+const registeredCommands = new Map();
 // package.json defaults (real VS Code applies them by itself)
 const config = {};
 for (const [k, v] of Object.entries(require('../package.json').contributes.configuration.properties)) config[k.replace('branchLineage.', '')] = v.default;
@@ -42,6 +44,13 @@ const vscodeMock = {
     showErrorMessage: async (...a) => calls.push(['error', ...a]),
     setStatusBarMessage: () => {},
     withProgress: (_o, f) => f(),
+    // used by activate()
+    createTreeView: (id, opts) => {
+      const view = { id, opts, listeners: [], onDidChangeVisibility: (f) => (view.listeners.push(f), { dispose() {} }), dispose() {} };
+      treeViews.push(view);
+      return view;
+    },
+    createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
   },
   workspace: {
     workspaceFolders: [{ uri: { fsPath: os.tmpdir() } }],
@@ -60,9 +69,15 @@ const vscodeMock = {
             inspect: (k) => ({ globalValue: settings[section][1][k], workspaceValue: settings[section][2][k] }),
             update: async () => {},
           },
+    registerTextDocumentContentProvider: () => ({ dispose() {} }),
+    onDidChangeConfiguration: () => ({ dispose() {} }),
   },
   ConfigurationTarget: { Global: 1, Workspace: 2 },
-  commands: { executeCommand: async (...a) => calls.push(['cmd', ...a]) },
+  StatusBarAlignment: { Left: 1, Right: 2 },
+  commands: {
+    executeCommand: async (...a) => calls.push(['cmd', ...a]),
+    registerCommand: (id, f) => (registeredCommands.set(id, f), { dispose() {} }),
+  },
   env: { openExternal: async (u) => calls.push(['open', u.toString()]), clipboard: { writeText: async () => {} } },
   extensions: { getExtension: () => undefined },
   ViewColumn: { Active: 1 },
@@ -345,6 +360,72 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.strictEqual(r.releases.find((x) => x.name === 'release/2.0').state, 'missing');
   });
 
+  await test('cherry-pick into main: -x after a conflict or a nearby change, no -x, no -x with a different patch', async () => {
+    // release/2.5 gets fixes; main moves on and receives them by cherry-pick in different ways
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'branch-lineage-pick-'));
+    git(dir, 'init', '-q', '-b', 'main');
+    git(dir, 'config', 'core.autocrlf', 'false');
+    for (const f of ['s', 'r', 'f', 'h', 'v']) write(dir, `${f}.txt`, `${f} 1\n`);
+    write(dir, 'n.txt', 'n 1\nlayout v1\nkeep\ntax id: missing\nend\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'release 2.5.0');
+    git(dir, 'checkout', '-q', '-b', 'release/2.5');
+    const fix = (f, text, msg) => (write(dir, `${f}.txt`, text), git(dir, 'commit', '-q', '-am', msg), git(dir, 'rev-parse', 'HEAD'));
+    const A = fix('s', 's 1 fixed\n', 'fix A');
+    const B = fix('r', 'r 1 fixed\n', 'fix B');
+    const C = fix('f', 'f 1 fixed\n', 'fix C');
+    const D = fix('h', 'h 1 fixed\n', 'fix D');
+    const E = fix('v', 'v 2\n', 'fix E');
+    const F = fix('n', 'n 1\nlayout v1\nkeep\ntax id: 123\nend\n', 'fix F');
+    git(dir, 'checkout', '-q', 'main');
+    write(dir, 'f.txt', 'f 2\n');
+    write(dir, 'h.txt', 'h 2\n');
+    write(dir, 'n.txt', 'n 1\nlayout v2\nkeep\ntax id: missing\nend\n'); // a line near F's change: no conflict, different patch
+    git(dir, 'commit', '-q', '-am', 'main changes f, h and a line near F');
+    const pick = (h, x, resolved) => {
+      try {
+        git(dir, 'cherry-pick', ...(x ? ['-x'] : []), h);
+      } catch (_) {
+        // conflict: resolved by hand, so the patch differs from the original
+        write(dir, resolved[0], resolved[1]);
+        git(dir, 'add', '.');
+        cp.execFileSync('git', ['-c', 'core.editor=true', 'cherry-pick', '--continue'], { cwd: dir, stdio: 'ignore' });
+      }
+      return git(dir, 'rev-parse', 'HEAD');
+    };
+    const pA = pick(A, true);
+    const pB = pick(B, false);
+    const pC = pick(C, true, ['f.txt', 'f 2 fixed\n']);
+    pick(D, false, ['h.txt', 'h 2 fixed\n']);
+    const pF = pick(F, true);
+    const p = newPanel(dir);
+    await p.load({});
+    const status = async (h) => {
+      posts.length = 0;
+      await p.commitDetails(h);
+      const r = lastPost('commitReleases');
+      return [r.mainStatus.state, r.mainStatus.via];
+    };
+    assert.deepStrictEqual(await status(A), ['cherry', pA], '-x, clean');
+    assert.deepStrictEqual(await status(B), ['cherry', pB], 'no -x: same patch, equivalent commit found');
+    assert.deepStrictEqual(await status(C), ['cherry', pC], '-x with a conflict: the patch changed, the -x line still links them');
+    assert.deepStrictEqual(await status(D), ['missing', null], 'no -x and a different patch: nothing links them');
+    assert.deepStrictEqual(await status(E), ['missing', null], 'not picked');
+    assert.deepStrictEqual(await status(F), ['cherry', pF], '-x, clean, but main changed a nearby line: different patch, linked by -x');
+    // the other way around: from main's copy, the release matrix finds the original
+    for (const [copy, orig] of [[pA, A], [pB, B], [pC, C], [pF, F]]) {
+      posts.length = 0;
+      await p.commitDetails(copy);
+      const row = lastPost('commitReleases').releases.find((x) => x.name === 'release/2.5');
+      assert.deepStrictEqual([row.state, row.via], ['cherry', orig], `copy ${copy.slice(0, 7)}`);
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch (_) {
+      /* temporary */
+    }
+  });
+
   await test('release matrix: merge is "unknown" when not contained', async () => {
     posts.length = 0;
     await panel.commitDetails(R.merge);
@@ -495,6 +576,63 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     await panel.openRemote({ kind: 'commit', value: unpushed }); // dismissed
     assert.match(calls.find((c) => c[0] === 'pick')[2].placeHolder, /not on any remote/);
     assert.deepStrictEqual(opened(), []);
+  });
+
+  // ---------- manifest + activation ----------
+  await test('manifest: activity bar icon, view and welcome button are wired up', () => {
+    const root = path.join(__dirname, '..');
+    const c = require('../package.json').contributes;
+    const container = c.viewsContainers.activitybar.find((x) => x.id === 'branchLineage');
+    assert.ok(container, 'activity bar container');
+    const svg = fs.readFileSync(path.join(root, container.icon), 'utf8');
+    assert.match(svg, /^<svg[^>]*viewBox="0 0 24 24"/, 'a 24x24 SVG');
+    assert.doesNotMatch(svg, /(fill|stroke)="#/, 'monochrome: VS Code tints it, so no hard-coded colors');
+    assert.deepStrictEqual(c.views.branchLineage.map((v) => v.id), ['branchLineage.home']);
+    const welcome = c.viewsWelcome.find((w) => w.view === 'branchLineage.home');
+    const commands = [...welcome.contents.matchAll(/\(command:([\w.]+)\)/g)].map((m) => m[1]);
+    assert.deepStrictEqual(commands, ['branchLineage.open']);
+    for (const id of commands) assert.ok(c.commands.some((x) => x.command === id), `${id} is contributed`);
+    // every file package.json points to must ship in the .vsix (both packagers)
+    const ignore = fs.readFileSync(path.join(root, '.vscodeignore'), 'utf8');
+    const pyFiles = fs.readFileSync(path.join(root, 'scripts/build_vsix.py'), 'utf8').match(/^FILES = \[(.*)\]$/m)[1];
+    for (const f of [container.icon, require('../package.json').icon]) {
+      assert.ok(!ignore.split(/\r?\n/).some((l) => l.trim() && (l.trim() === f || l.trim() === path.dirname(f) + '/**')), `${f} not in .vscodeignore`);
+      assert.ok(pyFiles.includes(`"${f}"`), `${f} in scripts/build_vsix.py`);
+    }
+  });
+
+  await test('activate: clicking the activity bar icon opens the graph; restoring or hiding the view does not', async () => {
+    const { activate } = require('../extension.js');
+    const shown = [];
+    const origShow = T.GraphPanel.show;
+    const origFolders = vscodeMock.workspace.workspaceFolders;
+    T.GraphPanel.show = (_ctx, root) => shown.push(root);
+    vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: R.dir } }];
+    try {
+      const ctx = { subscriptions: [], extensionUri: { fsPath: path.join(__dirname, '..') }, workspaceState: { get() {}, update() {} } };
+      activate(ctx);
+      assert.ok(registeredCommands.has('branchLineage.open'));
+      const view = treeViews.find((v) => v.id === 'branchLineage.home');
+      assert.ok(view, 'tree view created');
+      assert.deepStrictEqual(await view.opts.treeDataProvider.getChildren(), [], 'empty, so the welcome content shows');
+      assert.ok(ctx.subscriptions.includes(view), 'disposed with the extension');
+
+      const settle = async () => {
+        for (let i = 0; i < 100 && !shown.length; i++) await new Promise((r) => setTimeout(r, 20));
+      };
+      await settle(); // activation alone (window restored with the view open) opens nothing
+      assert.deepStrictEqual(shown, []);
+      view.listeners.forEach((f) => f({ visible: false })); // view hidden
+      await settle();
+      assert.deepStrictEqual(shown, []);
+      view.listeners.forEach((f) => f({ visible: true })); // icon clicked
+      await settle();
+      assert.strictEqual(shown.length, 1);
+      assert.strictEqual(path.basename(shown[0]), path.basename(R.dir));
+    } finally {
+      T.GraphPanel.show = origShow;
+      vscodeMock.workspace.workspaceFolders = origFolders;
+    }
   });
 
   fs.rmSync(sshConfig, { force: true });

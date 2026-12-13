@@ -21,6 +21,7 @@ jobs:
           node-version: 24
       - run: git --version
       - run: node test/run.js
+      - run: node test/scenario.js
 
   package:
     name: Package .vsix
