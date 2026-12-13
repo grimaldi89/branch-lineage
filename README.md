@@ -139,6 +139,8 @@ There are no dependencies and no build step. Open this folder in VS Code and pre
 
 ```bash
 node test/run.js                       # tests: create a temporary git repository and exercise the backend
+node test/scenario.js                  # a team's week (PRs, deleted branches, release tag, hotfix) checked end to end
+node test/scenario.js --keep ~/demo    # same, and keep the repository to open it in VS Code
 npx @vscode/vsce package               # builds branch-lineage-<version>.vsix
 python3 scripts/build_vsix.py          # alternative without node
 ```
