@@ -73,7 +73,7 @@
           "type": "number",
           "default": 300,
           "minimum": 10,
-          "description": "How many recent merges of the focus branch to analyze when listing merged branches (including deleted ones)."
+          "description": "How many recent merges of the focus branch to analyze when listing merged branches (including deleted ones). Also how many recent commits of the focus are compared when looking for squash-merged branches."
         },
         "branchLineage.maxCommits": {
           "type": "number",

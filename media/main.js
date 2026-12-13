@@ -285,7 +285,10 @@
         cls.push('forkpoint');
         extra += `<span class="badge badge-fork" title="Fork point of ${esc(sel.label)}">⑂ fork of ${esc(sel.label)}</span>`;
       }
-      if (sel.info.merge === c.h) extra += `<span class="badge badge-merged" title="Commit that merged ${esc(sel.label)} into ${esc(focusName())}">⤵ merge of ${esc(sel.label)}</span>`;
+      if (sel.info.merge === c.h)
+        extra += sel.info.squash
+          ? `<span class="badge badge-merged" title="Commit that brought the changes of ${esc(sel.label)} into ${esc(focusName())} as one commit (squash merge)">⤵ squash of ${esc(sel.label)}</span>`
+          : `<span class="badge badge-merged" title="Commit that merged ${esc(sel.label)} into ${esc(focusName())}">⤵ merge of ${esc(sel.label)}</span>`;
       if (sel.cherry.has(c.h)) extra += `<span class="badge badge-cherry" title="An equivalent commit (same patch) already exists in the focus — probably a cherry-pick">🍒 already in focus</span>`;
     }
     const kids = S.children.get(c.h) || 0;
@@ -485,7 +488,7 @@
     const fn = esc(m.mainName || focusName());
     const born = [
       ...(S.branches || []).filter((b) => b.fork === m.hash && !b.merged).map((b) => chip('b:' + b.name, b.name, ` <span class="muted">open ↑${b.ahead}</span>`)),
-      ...(S.merges || []).filter((x) => x.fork === m.hash).map((x) => chip('m:' + x.id, mergeLabel(x), ` <span class="muted">merged ${fmtDay(x.mergeDate)}</span>`)),
+      ...(S.merges || []).filter((x) => x.fork === m.hash).map((x) => chip('m:' + x.id, mergeLabel(x), ` <span class="muted">${x.squash ? 'squash merged' : 'merged'} ${fmtDay(x.mergeDate)}</span>`)),
     ];
     const parents = m.parents.length ? m.parents.map(hashLink).join(' ') : '<i>none (root commit)</i>';
     const st = S.releases && S.releases.hash === m.hash ? S.releases.mainStatus : null;
@@ -581,9 +584,14 @@
         merges
           .map((x) => {
             const label = mergeLabel(x);
-            const gone = x.refs.length ? '' : ' <span class="gone" title="The branch was deleted; rebuilt from the merge commit">deleted</span>';
+            const gone = x.squash
+              ? ' <span class="gone" title="Squash merged: the changes of the branch reached the focus as one commit, so the branch itself is still there">squash</span>'
+              : x.refs.length
+              ? ''
+              : ' <span class="gone" title="The branch was deleted; rebuilt from the merge commit">deleted</span>';
+            const at = x.squash ? `<span class="mergedat" title="squash commit">⤵ squash ${short(x.merge)}</span>` : `<span class="mergedat" title="merge commit">⤵ ${short(x.merge)}</span>`;
             const meta =
-              `<div class="br-meta"><span class="fork" title="fork point">⑂ ${short(x.fork)}</span> ${fmtDay(x.forkDate)} → <span class="mergedat" title="merge commit">⤵ ${short(x.merge)}</span> ${fmtDay(x.mergeDate)} · ${x.count} commit(s)</div>` +
+              `<div class="br-meta"><span class="fork" title="fork point">⑂ ${short(x.fork)}</span> ${fmtDay(x.forkDate)} → ${at} ${fmtDay(x.mergeDate)} · ${x.count} commit(s)</div>` +
               (x.forkTag ? `<div class="br-sub"><span class="tagmini">🏷 forked from ${esc(x.forkTag)}</span></div>` : '');
             return entryHtml('m:' + x.id, label, x.refs.length ? 'merged' : 'deleted', meta, gone);
           })
@@ -741,8 +749,8 @@
       : `<span class="muted">the branch was deleted — name taken from the merge message</span>`;
     showDetails(`
       <div class="d-head">
-        <span class="d-title">Branch <b class="${isSpecial(label) ? 'special-text' : ''}">${esc(label)}</b> <span class="pill merged">merged</span></span>
-        ${copyBtn(label, 'copy name')}${x.pr ? remoteBtn('pr', x.pr, x.merge, `open PR #${x.pr}`) : ''}${remoteBtn('commit', x.merge, null, 'open merge on remote')}
+        <span class="d-title">Branch <b class="${isSpecial(label) ? 'special-text' : ''}">${esc(label)}</b> <span class="pill merged">${x.squash ? 'squash merged' : 'merged'}</span></span>
+        ${copyBtn(label, 'copy name')}${x.pr ? remoteBtn('pr', x.pr, x.merge, `open PR #${x.pr}`) : ''}${remoteBtn('commit', x.merge, null, x.squash ? 'open squash on remote' : 'open merge on remote')}
         <span class="spacer"></span><button class="mini" data-clearsel>clear highlight</button><button class="mini" data-close>✕</button>
       </div>
       <div class="d-body">
@@ -751,10 +759,14 @@
             <tr><td>Branch</td><td>${refs}</td></tr>
             <tr><td>Forked from</td><td>${forkRow(x)}</td></tr>
             <tr><td>Latest commit</td><td>${hashLink(x.tip)}</td></tr>
-            <tr><td>Merged into ${fn}</td><td>${hashLink(x.merge)} <span class="muted">${fmtDate(x.mergeDate)} by ${esc(x.mergeAuthor)}</span><br>${esc(x.mergeSubject)}</td></tr>
-            <tr><td>Size</td><td>${x.count} commit(s) brought in by this merge</td></tr>
+            <tr><td>${x.squash ? 'Squash merged into' : 'Merged into'} ${fn}</td><td>${hashLink(x.merge)} <span class="muted">${fmtDate(x.mergeDate)} by ${esc(x.mergeAuthor)}</span><br>${esc(x.mergeSubject)}</td></tr>
+            <tr><td>Size</td><td>${x.squash ? `${x.count} commit(s) on the branch, brought in as one commit` : `${x.count} commit(s) brought in by this merge`}</td></tr>
           </table>
-          <div class="hint">Orange ring = where the branch forked from ${fn}; green ring = the commit that brought the branch back into ${fn}.</div>
+          <div class="hint">Orange ring = where the branch forked from ${fn}; green ring = the commit that brought the branch back into ${fn}.${
+            x.squash
+              ? ` There is no merge commit: the branch's whole change since it forked matches this commit of ${fn} (same patch). The branch itself was left behind; its work is already in ${fn}.`
+              : ''
+          }</div>
         </div>
         <div class="d-right">
           <div class="d-sub">Branch commits (${x.count})</div>
@@ -855,16 +867,17 @@
     const items = [{ label: 'Copy branch name', run: () => copy(name) }];
     if (x.tip) items.push({ label: 'Copy tip commit hash', run: () => copy(x.tip) });
     if (x.fork) items.push({ label: 'Copy fork point hash', run: () => copy(x.fork) });
-    if (isMerge) items.push({ label: 'Copy merge commit hash', run: () => copy(x.merge) });
+    const what = x.squash ? 'squash commit' : 'merge commit';
+    if (isMerge) items.push({ label: `Copy ${what} hash`, run: () => copy(x.merge) });
     items.push('-');
     if (x.tip) items.push({ label: 'Go to tip commit', run: () => jumpTo(x.tip) });
     if (x.fork) items.push({ label: 'Go to fork point', run: () => jumpTo(x.fork) });
-    if (isMerge) items.push({ label: 'Go to merge commit', run: () => jumpTo(x.merge) });
+    if (isMerge) items.push({ label: `Go to ${what}`, run: () => jumpTo(x.merge) });
     const focusable = isMerge ? x.refs[0] : x.name;
     items.push('-');
     if (focusable) items.push({ label: 'Open branch on remote', run: () => openRemote('branch', focusable) });
     if (isMerge && x.pr) items.push({ label: `Open PR #${x.pr} on remote`, run: () => openRemote('pr', x.pr, x.merge) });
-    if (isMerge) items.push({ label: 'Open merge commit on remote', run: () => openRemote('commit', x.merge) });
+    if (isMerge) items.push({ label: `Open ${what} on remote`, run: () => openRemote('commit', x.merge) });
     if (focusable) items.push('-', { label: `Focus on ${focusable}`, run: () => setFocus(focusable) });
     return items;
   }

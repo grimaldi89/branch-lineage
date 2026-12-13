@@ -8,10 +8,10 @@ const crypto = require('crypto');
 const SEP = '\x1f';
 const REC = '\x1e';
 
-/** Runs git and returns stdout. With allowFail, resolves to null on error. */
-function runGit(cwd, args, { allowFail = false } = {}) {
+/** Runs git and returns stdout. With allowFail, resolves to null on error. `input` is written to stdin. */
+function runGit(cwd, args, { allowFail = false, input = null } = {}) {
   return new Promise((resolve, reject) => {
-    cp.execFile(
+    const child = cp.execFile(
       'git',
       args,
       {
@@ -29,7 +29,25 @@ function runGit(cwd, args, { allowFail = false } = {}) {
         resolve(stdout);
       }
     );
+    if (input != null) {
+      child.stdin.on('error', () => {}); // git may exit before reading everything; the callback reports it
+      child.stdin.end(input);
+    }
   });
+}
+
+/**
+ * Diff options for patch-id comparisons. Zero context lines: the same change still matches when
+ * the lines around it changed in between (the focus moved on before the squash merge).
+ */
+const PATCH_DIFF_ARGS = ['-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames'];
+
+/** `<patch id> <commit>` pairs from `git patch-id` output. */
+function parsePatchIds(out) {
+  return (out || '')
+    .split('\n')
+    .map((l) => l.trim().split(/\s+/))
+    .filter((p) => p.length === 2 && /^[0-9a-f]{40,64}$/.test(p[0]) && /^[0-9a-f]{40,64}$/.test(p[1]));
 }
 
 async function pool(items, size, fn) {
@@ -685,6 +703,7 @@ class GraphPanel {
     if (!mainRef) return { branches: [], merges: [] };
     const main = mainRef.full;
     const branches = [];
+    const uniqueOf = new Map(); // open branch → its commits that are not in the focus
     const bulk = await this.aheadBehindAll(main);
     await pool(branchRefs, 8, async (ref) => {
       if (seq !== this.loadSeq) return;
@@ -707,7 +726,9 @@ class GraphPanel {
       if (info.ahead === 0) {
         info.merged = true;
       } else {
-        info.fork = (await this.forkOf(ref.full, main)).fork;
+        const { unique, fork } = await this.forkOf(ref.full, main);
+        info.fork = fork;
+        uniqueOf.set(ref.name, unique);
       }
       branches.push(info);
     });
@@ -759,6 +780,9 @@ class GraphPanel {
       }
     }
 
+    await this.addSquashMerges(branches, merges, uniqueOf, mainRef);
+    if (seq !== this.loadSeq) return { branches, merges };
+
     // Fork-point commit info (subject, date, nearest tag), in batches.
     const items = [...branches, ...merges];
     const forks = [...new Set(items.map((b) => b.fork).filter(Boolean))];
@@ -791,6 +815,106 @@ class GraphPanel {
       }
     }
     return { branches, merges };
+  }
+
+  /**
+   * Squash merges ("Squash and merge" on GitHub/GitLab, `git merge --squash`) leave no merge
+   * commit: the branch's change lands in the focus as one new commit. While the branch still
+   * exists (locally or on a remote), its whole change since it left the focus is compared with
+   * each recent commit of the focus. A match moves the branch from "open" to the merged list.
+   * A `git cherry-pick -x` of one of the branch's own commits is left alone: that is the
+   * cherry-pick case, which the branch details already mark with 🍒.
+   */
+  async addSquashMerges(branches, merges, uniqueOf, mainRef) {
+    const open = branches.filter((b) => !b.merged && !b.error && b.ahead > 0);
+    if (!open.length) return;
+    const found = await this.squashCommits(mainRef.full, mainRef.hash, [...new Set(open.map((b) => b.tip))]);
+    if (!found.size) return;
+    const hashes = [...new Set(found.values())];
+    const out = await this.git(['-c', 'log.showSignature=false', 'show', '-s', '--no-color', `--format=${REC}%H${SEP}%at${SEP}%an${SEP}%s${SEP}%B`, ...hashes, '--'], { allowFail: true });
+    const meta = new Map();
+    for (const rec of (out || '').split(REC)) {
+      if (!rec.trim()) continue;
+      const [h, t, a, s, body] = rec.split(SEP);
+      meta.set(h, { t: Number(t), a, s, pickedFrom: parseCherryPickedFrom(body) });
+    }
+    const typeOrder = { head: 0, remote: 1 };
+    open.sort((x, y) => typeOrder[x.type] - typeOrder[y.type] || x.name.localeCompare(y.name));
+    const bySquash = new Map();
+    for (const b of open) {
+      const h = found.get(b.tip);
+      const info = h && meta.get(h);
+      if (!info) continue;
+      const unique = uniqueOf.get(b.name) || [];
+      if (info.pickedFrom.some((p) => unique.some((u) => u.startsWith(p)))) continue;
+      let m = bySquash.get(h);
+      if (!m) {
+        m = {
+          id: `${h}:squash`,
+          name: b.name,
+          refs: [],
+          squash: true,
+          merge: h,
+          mergeDate: info.t,
+          mergeAuthor: info.a,
+          mergeSubject: info.s,
+          pr: parsePrNumber(info.s),
+          tip: b.tip,
+          fork: b.fork,
+          count: unique.length,
+          unique: unique.slice(0, 2000),
+        };
+        bySquash.set(h, m);
+        merges.push(m);
+      }
+      m.refs.push(b.name);
+      b.merged = true; // its change is in the focus; mergeId keeps it out of "already contained"
+      b.mergeId = m.id;
+      b.squash = h;
+    }
+    if (bySquash.size) merges.sort((a, b) => b.mergeDate - a.mergeDate);
+  }
+
+  /**
+   * Map<branch tip, commit of the focus with the same change> through `git patch-id`: the diff of
+   * `focus...tip` (everything the branch changed since it left the focus) against the diff of each
+   * of the last `mergedHistory` commits on the focus's first-parent line. Patch ids are cached
+   * while the focus does not move.
+   */
+  async squashCommits(main, mainHash, tips) {
+    const limit = this.cfg().get('mergedHistory', 300);
+    const key = `${mainHash}|${limit}`;
+    if (!this.patchIds || this.patchIds.key !== key) this.patchIds = { key, focus: null, tips: new Map() };
+    const cache = this.patchIds;
+    if (!cache.focus) {
+      const log = await this.git(
+        ['-c', 'log.showSignature=false', 'log', '--first-parent', '--no-merges', `-n${limit}`, '-p', ...PATCH_DIFF_ARGS, '--format=commit %H', main, '--'],
+        { allowFail: true }
+      );
+      const focus = new Map();
+      // Newest first: if the same change landed twice, the latest commit wins.
+      for (const [id, h] of parsePatchIds(log && (await this.git(['patch-id', '--stable'], { allowFail: true, input: log })))) if (!focus.has(id)) focus.set(id, h);
+      cache.focus = focus;
+    }
+    const todo = tips.filter((t) => !cache.tips.has(t));
+    const parts = [];
+    await pool(todo, 8, async (tip) => {
+      const diff = await this.git(['diff', ...PATCH_DIFF_ARGS, `${main}...${tip}`, '--'], { allowFail: true });
+      if (diff && diff.trim()) parts.push(`commit ${tip}\n${diff}`);
+    });
+    const ids = new Map(parts.length ? parsePatchIds(await this.git(['patch-id', '--stable'], { allowFail: true, input: parts.join('') })).map(([id, tip]) => [tip, id]) : []);
+    for (const tip of todo) cache.tips.set(tip, ids.get(tip) || null);
+    const found = new Map();
+    for (const tip of tips) {
+      const h = cache.focus.get(cache.tips.get(tip));
+      if (h) found.set(tip, h);
+    }
+    // A commit the branch already has (from before it forked, e.g. the one a "revert of the revert"
+    // undoes) is not where the branch landed.
+    await pool([...found], 8, async ([tip, h]) => {
+      if ((await this.git(['merge-base', '--is-ancestor', h, tip], { allowFail: true })) !== null) found.delete(tip);
+    });
+    return found;
   }
 
   async ensureLoaded(hash) {
@@ -1057,5 +1181,5 @@ module.exports = {
   activate,
   deactivate,
   // used by the tests (test/run.js)
-  _test: { GraphPanel, migrateLegacySettings, parseCherryPickedFrom, splitRemote, configuredWebUrl, ssh, parseMergeName, parsePrNumber, remoteToWebUrl, detectProvider, buildWebUrl, parseFileChanges, contentProvider, revisionUri },
+  _test: { GraphPanel, migrateLegacySettings, parseCherryPickedFrom, parsePatchIds, splitRemote, configuredWebUrl, ssh, parseMergeName, parsePrNumber, remoteToWebUrl, detectProvider, buildWebUrl, parseFileChanges, contentProvider, revisionUri },
 };

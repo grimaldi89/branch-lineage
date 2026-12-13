@@ -5,7 +5,7 @@
 A full graph of every branch in your repository (local, remote and tags), built to answer three questions:
 
 - **Where did this branch fork from?** The real fork point, even after `main` has been merged into the branch.
-- **What has already come back to `main`?** Including branches that were deleted, rebuilt from their merge commit.
+- **What has already come back to `main`?** Including branches that were deleted, rebuilt from their merge commit, and squash-merged branches that are still around.
 - **Has this hotfix reached every release?** Branch by branch: contained, applied via cherry-pick, or missing.
 
 It was designed for the *emergency release* flow, where a branch is cut from `main` at the last commit that went to production and is shipped straight to prod.
@@ -19,7 +19,7 @@ Branch Lineage is a companion to a git graph, not a replacement. Keep using [Git
 | Question | With a regular git graph | With Branch Lineage |
 |---|---|---|
 | Where did this branch fork from? | Follow the lines by eye, or use `merge-base`, which moves to the latest merge once `main` is merged into the branch | The fork point along the branch's first-parent line, which stays put; nearest tag and date included |
-| Which branches were merged, including deleted ones? | A deleted branch leaves only its merge commit behind | Rebuilt from merge commits: name, pull request, fork point, merge date and commit count |
+| Which branches were merged, including deleted ones? | A deleted branch leaves only its merge commit behind; a squash-merged branch looks unmerged | Rebuilt from merge commits: name, pull request, fork point, merge date and commit count. Squash merges are matched to their squash commit |
 | Has this hotfix reached every release? | Check each branch (`git branch --contains`), and spot cherry-picks yourself | One matrix: contains / via cherry-pick (with the equivalent commit) / missing, plus the command to fix a missing one |
 
 ## Opening it
@@ -40,10 +40,10 @@ Branch Lineage is a companion to a git graph, not a replacement. Keep using [Git
 **Focus + branch list (left)**
 - The **Focus** selector sets the reference branch. By default it **follows the current checkout**: on `main`, the list shows everything that forked from `main`, and it reloads by itself when you switch branches. You can also pin a branch such as `origin/main`.
 - **Open:** branches with commits that are not in the focus branch yet. Each one shows its fork point (`⑂ hash` + date + nearest tag), `↑` commits only on the branch and `↓` focus commits the branch is missing.
-- **Merged:** branches that came back into the focus branch through a merge commit, **including deleted ones**. Those are rebuilt from the merge, and the name comes from the message (`Merge branch 'x'`, `Merge pull request #N from ...`, Gitea's `Merge pull request 'title' (#N) from x into main`, etc.). Each one shows where it forked from, when it was merged and how many commits it brought in.
+- **Merged:** branches that came back into the focus branch through a merge commit, **including deleted ones**. Those are rebuilt from the merge, and the name comes from the message (`Merge branch 'x'`, `Merge pull request #N from ...`, Gitea's `Merge pull request 'title' (#N) from x into main`, etc.). Each one shows where it forked from, when it was merged and how many commits it brought in. Branches that were **squash merged** are listed here too, marked `squash`, with the squash commit in place of the merge commit.
 - **Already contained (no merge commit):** branches integrated by fast-forward or rebase.
 - Branches matching the emergency pattern are pinned to the top.
-- Branches that were *squash merged* leave no branching trace in git, so they don't show up as merged.
+- **Squash merges** ("Squash and merge" on GitHub/GitLab, `git merge --squash`) leave no merge commit, so they are recognized by content while the branch still exists, locally or on a remote: everything the branch changed since it forked is compared with each of the last `mergedHistory` commits of the focus branch (`git patch-id`, ignoring context lines, so it still matches when the focus changed nearby lines before the squash). Once the branch is deleted, nothing in git ties the squash commit to it, so it can't be listed. A `git cherry-pick -x` of one of the branch's own commits is not counted as a squash; that is the 🍒 case below.
 - Click a branch to highlight it: its unique commits stand out, the rest of the graph is dimmed and the fork point gets an orange ring.
 
 **Details panel (bottom)**
@@ -91,7 +91,7 @@ We follow the branch's main line (*first-parent*) from its tip until we reach th
 | Setting | Default | Description |
 |---|---|---|
 | `focusBranch` | current checkout | Focus branch. Can also be changed with the **Focus** selector in the toolbar. |
-| `mergedHistory` | 300 | How many recent merges of the focus branch are analyzed. |
+| `mergedHistory` | 300 | How many recent merges of the focus branch are analyzed (and how many recent commits are compared when looking for squash merges). |
 | `maxCommits` | 3000 | Commits per batch; use **Load more commits** to fetch the next batch. |
 | `showRemoteBranches` | true | Include `origin/*`. |
 | `showTags` | true | Include tags. |

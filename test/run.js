@@ -158,6 +158,36 @@ function makeRepo() {
   git(dir, 'commit', '-q', '-m', 'reorganize files');
   const reorg = git(dir, 'rev-parse', 'HEAD');
 
+  // feature squash merged ("Squash and merge"), branch kept; main edits nearby lines in between
+  write(dir, 'list.txt', '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'add list');
+  const listAdded = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'checkout', '-q', '-b', 'feature/squashed');
+  write(dir, 'list.txt', '1\n2\n3\n4\n5 squashed\n6\n7\n8\n9\n10\n');
+  git(dir, 'commit', '-q', '-am', 'squashed: part 1');
+  write(dir, 's.txt', 's\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'squashed: part 2');
+  git(dir, 'checkout', '-q', '-b', 'feature/squashed-more'); // kept working after the squash
+  write(dir, 's.txt', 's\nmore\n');
+  git(dir, 'commit', '-q', '-am', 'more work after the squash');
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, 'list.txt', '1\n2\n3 main\n4\n5\n6\n7\n8\n9\n10\n'); // context of the feature's hunk
+  git(dir, 'commit', '-q', '-am', 'main edits a nearby line');
+  cp.execFileSync('git', ['merge', '-q', '--squash', 'feature/squashed'], { cwd: dir, stdio: 'ignore' }); // chatty even with -q
+  git(dir, 'commit', '-q', '-m', 'Feature squashed (#21)');
+  const squash = git(dir, 'rev-parse', 'HEAD');
+
+  // "revert of the revert": the branch's change equals an old commit of main, but it is not in main
+  write(dir, 'r.txt', 'r\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'add r');
+  git(dir, 'revert', '--no-edit', 'HEAD');
+  git(dir, 'checkout', '-q', '-b', 'feature/reapply');
+  git(dir, 'revert', '--no-edit', 'HEAD');
+  git(dir, 'checkout', '-q', 'main');
+
   // feature merged with a Gitea-style message, then deleted
   git(dir, 'checkout', '-q', '-b', 'feature/x');
   write(dir, 'x.txt', 'x\n');
@@ -177,7 +207,7 @@ function makeRepo() {
   git(dir, 'add', '.');
   git(dir, 'commit', '-q', '-m', 'work in progress');
   git(dir, 'checkout', '-q', 'main');
-  return { dir, root, fix, picked, reorg, merge };
+  return { dir, root, fix, picked, reorg, merge, listAdded, squash };
 }
 
 function newPanel(dir) {
@@ -280,6 +310,53 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.strictEqual(m.name, 'feature/x (PR #7)');
     assert.strictEqual(m.pr, 7);
     assert.deepStrictEqual(m.refs, []);
+  });
+
+  await test('squash merge: kept branch listed as merged, via the squash commit', () => {
+    const m = br.merges.find((x) => x.merge === R.squash);
+    assert.ok(m, 'squash found');
+    assert.strictEqual(m.squash, true);
+    assert.deepStrictEqual(m.refs, ['feature/squashed']);
+    assert.strictEqual(m.name, 'feature/squashed');
+    assert.strictEqual(m.pr, 21);
+    assert.strictEqual(m.fork, R.listAdded);
+    assert.strictEqual(m.count, 2);
+    assert.strictEqual(m.unique.length, 2);
+    assert.strictEqual(m.mergeSubject, 'Feature squashed (#21)');
+    const b = br.branches.find((x) => x.name === 'feature/squashed');
+    assert.deepStrictEqual([b.merged, b.mergeId, b.squash], [true, m.id, R.squash]);
+  });
+
+  await test('squash merge: no false positives', () => {
+    const state = (name) => {
+      const b = br.branches.find((x) => x.name === name);
+      return [b.merged, b.mergeId || null];
+    };
+    assert.deepStrictEqual(state('feature/squashed-more'), [false, null], 'more work after the squash: still open');
+    assert.deepStrictEqual(state('feature/reapply'), [false, null], 'same change as an old commit the branch already has');
+    assert.deepStrictEqual(state('hotfix/emerg-1'), [false, null], 'cherry-pick -x of its own commit: left to the cherry-pick view');
+    assert.deepStrictEqual(state('feature/open'), [false, null]);
+    assert.strictEqual(br.merges.filter((x) => x.squash).length, 1);
+  });
+
+  await test('squash merge: patch ids are cached while the focus does not move', async () => {
+    const seen = [];
+    const orig = panel.git.bind(panel);
+    panel.git = (args, opts) => (seen.push(args[0] === '-c' ? args[2] : args[0]), orig(args, opts));
+    try {
+      await panel.load({});
+    } finally {
+      delete panel.git;
+    }
+    assert.ok(!seen.includes('patch-id'), `no patch-id call on reload: ${seen.join(' ')}`);
+    assert.ok(lastPost('branches').merges.some((x) => x.merge === R.squash), 'still detected');
+  });
+
+  await test('parsePatchIds', () => {
+    const a = 'a'.repeat(40);
+    const b = 'b'.repeat(40);
+    assert.deepStrictEqual(T.parsePatchIds(`${a} ${b}\n\nnoise\n`), [[a, b]]);
+    assert.deepStrictEqual(T.parsePatchIds(null), []);
   });
 
   await test('commitDetails: files (rename, delete, add, binary)', async () => {
