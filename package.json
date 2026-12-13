@@ -34,6 +34,7 @@
     "hotfix",
     "release",
     "cherry-pick",
+    "backport",
     "merge"
   ],
   "main": "./extension.js",

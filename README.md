@@ -8,9 +8,40 @@ A full graph of every branch in your repository (local, remote and tags), built 
 - **What has already come back to `main`?** Including branches that were deleted, rebuilt from their merge commit.
 - **Has this hotfix reached every release?** Branch by branch: contained, applied via cherry-pick, or missing.
 
-It was designed for the *emergency release* flow, where a branch is cut from `main` at the last commit that went to production and is shipped straight to prod.
+It was built for teams that ship urgent fixes through a **hotfix branch** (also called an emergency release or a backport): the fix goes into `main` through the usual review, then a new branch is cut from the commit that is running in production and receives only that fix, by cherry-pick. That's the release-branch flow of trunk-based development and GitLab Flow's "upstream first"; GitFlow's `hotfix/*` branches, cut from the production tag, raise the same questions. Branch Lineage makes it easy to check, before shipping, that the branch **started from the right commit** and **carries only the fix**.
 
 ![Branch Lineage](docs/screenshot.png)
+
+## Installation
+
+Search for **Branch Lineage** in the Extensions view of VS Code, or install it from the [Marketplace](https://marketplace.visualstudio.com/items?itemName=grimaldi89.branch-lineage).
+
+Requirements: VS Code 1.75 or newer and `git` installed on the machine where the project lives. With git 2.41 or newer, the ↑/↓ counts for all branches come from a single `git for-each-ref`; older versions fall back to one call per branch.
+
+> **WSL, Remote SSH and containers:** the extension runs on the project side. Install it *while the window is connected* to that environment.
+
+> **Coming from "Git Fork Graph"?** It's the same extension under a new name. Your `gitForkGraph.*` settings are copied to `branchLineage.*` on first activation. Uninstall the old version.
+
+## Quick start: shipping a fix through a hotfix branch
+
+The fix has already been merged into `main` the usual way (branch, pull request, tests). Now it has to reach production without anything else that went into `main` since the last deploy.
+
+1. **Open the graph:** Command Palette → **Branch Lineage: Open Branch Graph**, or click **Branch Lineage** in the status bar.
+2. **Find the commit that is in production.** Type its hash or its tag (e.g. `v3.4.0`) in the search box. If you only know the deploy date, the date column and the tag badges help.
+3. **Create the hotfix branch from it.** Right-click that commit → **Copy command: create branch here and switch to it**. Paste it in a terminal and replace `BRANCH-NAME` (e.g. `hotfix/3.4.1`):
+   ```bash
+   git switch -c hotfix/3.4.1 974559b24223a0ed6929e74a82e2ff04ccff889b
+   ```
+4. **Bring in only the fix.** Right-click the fix commit → **Copy command: cherry-pick this commit** (it uses `-x`, so the new commit records where it came from, and adds `-m 1` for merge commits). Run it on the hotfix branch.
+5. **Check before shipping.** You are now on the hotfix branch, and the focus follows the checkout by default: pick `main` in the **Focus** selector at the top so the branch is compared with `main`. Then click the hotfix branch in the list on the left (branches matching `hotfix|emergenc|release|urgent` are pinned to the top and shown in red). The details panel answers both questions:
+   - **Forked from** shows the commit, date and tag the branch started from. It should be the commit that is in production. In the graph, that commit gets an orange ring and a `fork of hotfix/3.4.1` badge.
+   - **↑** counts the commits the branch carries. It should be just your fix, listed under **Unique commits** with 🍒 *already in focus* (the same change is already in `main`). Anything else listed there would go to production too. **↓** counts the commits of `main` that stay out.
+
+![A hotfix branch cut from v3.4.0 that carries only the cherry-picked fix](docs/hotfix-branch.png)
+
+Later, select the fix commit itself: the **Releases / hotfix** matrix in the details panel shows which release and hotfix branches already have it, which got it through a cherry-pick and which are still missing it, with a button that copies the command for the missing ones.
+
+The extension only reads the repository and copies commands; you run them.
 
 ## How it compares
 
@@ -30,7 +61,7 @@ Branch Lineage is a companion to a git graph, not a replacement. Keep using [Git
 ## What you see
 
 **Graph (center)**
-- The **focus branch** (`origin/main` by default) always sits in the leftmost column, in green.
+- The **focus branch** (the current checkout by default, usually `main`) always sits in the leftmost column, in green.
 - Badges: local branch (blue), remote (purple), tag (yellow), focus (green) and emergency branches (red, defined by a configurable pattern).
 - `⑂N` marks a commit that N branches fork from.
 - **Click a hash** to copy the full hash. Right-click a row to copy the full or short hash, the message, or a branch name.
@@ -101,16 +132,6 @@ We follow the branch's main line (*first-parent*) from its tip until we reach th
 | `showStatusBarItem` | true | Show the status bar shortcut. |
 
 The extension only reads the repository: it never checks out, resets or pushes. The only command that changes anything is **Fetch** (`git fetch --all --prune`), which updates remote branches.
-
-## Installation
-
-Search for **Branch Lineage** in the Extensions view of VS Code (Marketplace) or of compatible editors (Open VSX: VSCodium, Cursor, etc.).
-
-Requirements: VS Code 1.75 or newer and `git` installed on the machine where the project lives. With git 2.41 or newer, the ↑/↓ counts for all branches come from a single `git for-each-ref`; older versions fall back to one call per branch.
-
-> **WSL, Remote SSH and containers:** the extension runs on the project side. Install it *while the window is connected* to that environment.
-
-> **Coming from "Git Fork Graph"?** It's the same extension under a new name. Your `gitForkGraph.*` settings are copied to `branchLineage.*` on first activation. Uninstall the old version.
 
 ## Development
 
