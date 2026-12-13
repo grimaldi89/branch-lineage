@@ -665,6 +665,8 @@
     sel.unique = new Set(m.unique);
     sel.cherry = new Set(m.cherryPicked);
     sel.highlight = new Set(m.unique);
+    // Nothing of its own (already in the focus): light up what the branch holds instead of dimming everything.
+    if (!m.unique.length && sel.info.tip) for (const h of ancestorsOf(sel.info.tip)) sel.highlight.add(h);
     if (sel.info.tip) sel.highlight.add(sel.info.tip);
     if (sel.info.fork) sel.highlight.add(sel.info.fork);
     const firstLoad = sel.loading;
@@ -675,6 +677,19 @@
     }
     renderBranchDetails(m);
     render();
+  }
+
+  /** The commit and everything it reaches, within the loaded commits. */
+  function ancestorsOf(tip) {
+    const out = new Set();
+    const stack = [tip];
+    while (stack.length) {
+      const h = stack.pop();
+      if (out.has(h) || !S.index.has(h)) continue;
+      out.add(h);
+      for (const p of S.commits[S.index.get(h)].p) stack.push(p);
+    }
+    return out;
   }
 
   function uniqListHtml(hashes, total) {
@@ -705,7 +720,10 @@
       return;
     }
     const pending = m.unique.length - m.cherryPicked.length;
-    const status = b.merged
+    const sameAsFocus = S.data && S.data.mainRef && b.tip === S.data.mainRef.hash;
+    const status = sameAsFocus
+      ? `<span class="ok">✔ same commit as ${fn}</span>`
+      : b.merged
       ? `<span class="ok">✔ everything on this branch is already in ${fn}</span> (no merge commit: fast-forward/rebase)`
       : pending === 0 && m.unique.length
       ? `<span class="ok">✔ all ${m.unique.length} commits have an equivalent patch in ${fn} (cherry-pick)</span>`
