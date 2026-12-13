@@ -1032,6 +1032,17 @@ function activate(context) {
     vscode.workspace.registerTextDocumentContentProvider(CONTENT_SCHEME, contentProvider)
   );
 
+  // Activity bar: an empty view whose welcome content has an "Open Branch Graph" button.
+  // Clicking the icon also opens the graph (the graph itself is too wide for the sidebar).
+  const home = vscode.window.createTreeView('branchLineage.home', { treeDataProvider: { getChildren: () => [], getTreeItem: (x) => x } });
+  context.subscriptions.push(
+    home,
+    // only on a change: when VS Code restores a window with this view already open, don't pop the graph
+    home.onDidChangeVisibility((e) => {
+      if (e.visible) openGraph(context);
+    })
+  );
+
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   item.text = '$(type-hierarchy) Branch Lineage';
   item.tooltip = 'Open the git branch lineage graph';

@@ -9,7 +9,7 @@ import zipfile
 from xml.sax.saxutils import escape
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-FILES = ["package.json", "extension.js", "README.md", "LICENSE", "media/main.js", "media/layout.js", "media/style.css", "media/icon.png"]
+FILES = ["package.json", "extension.js", "README.md", "LICENSE", "media/main.js", "media/layout.js", "media/style.css", "media/icon.png", "media/activity.svg"]
 
 pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
 name, version, publisher = pkg["name"], pkg["version"], pkg["publisher"]
@@ -52,6 +52,7 @@ content_types = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".css" ContentType="text/css" />
   <Default Extension=".md" ContentType="text/markdown" />
   <Default Extension=".png" ContentType="image/png" />
+  <Default Extension=".svg" ContentType="image/svg+xml" />
   <Default Extension="" ContentType="text/plain" />
   <Default Extension=".vsixmanifest" ContentType="text/xml" />
 </Types>
