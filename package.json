@@ -34,6 +34,7 @@
     "hotfix",
     "release",
     "cherry-pick",
+    "backport",
     "merge"
   ],
   "main": "./extension.js",
@@ -94,7 +95,7 @@
         "branchLineage.highlightPattern": {
           "type": "string",
           "default": "hotfix|emergenc|release|urgent",
-          "description": "Regular expression (case-insensitive) for branches to highlight and pin to the top of the list, e.g. emergency release branches. Also defines the rows of the Releases / hotfix matrix."
+          "description": "Regular expression (case-insensitive) for branches to highlight and pin to the top of the list, e.g. hotfix and release branches. Also defines the rows of the Releases / hotfix matrix."
         },
         "branchLineage.remoteWebUrl": {
           "type": [

@@ -724,7 +724,7 @@
             <tr><td>Compared to ${fn}</td><td>↑ <b>${b.ahead}</b> commit(s) only on this branch · ↓ <b>${b.behind}</b> commit(s) of ${fn} missing from this branch</td></tr>
             <tr><td>Status</td><td>${status}</td></tr>
           </table>
-          <div class="hint">The fork point (orange ring) is the commit of <b>${fn}</b> where the branch's main line started. For an emergency release, it is the commit that was in production when the branch was created.</div>
+          <div class="hint">The fork point (orange ring) is the commit of <b>${fn}</b> where the branch's main line started. For a hotfix branch, it should be the commit that was in production when the branch was created.</div>
         </div>
         <div class="d-right">
           <div class="d-sub">Unique commits (${m.unique.length})</div>
