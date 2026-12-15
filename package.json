@@ -1,8 +1,8 @@
 {
   "name": "branch-lineage",
   "displayName": "Branch Lineage",
-  "description": "The questions a git graph leaves to you: where each branch forked from, which branches were merged back (even deleted ones), and whether a hotfix has reached every release.",
-  "version": "0.3.0",
+  "description": "The questions a git graph leaves to you: where each branch forked from, what each merged PR brought in, and whether a hotfix has reached every release.",
+  "version": "0.3.1",
   "publisher": "grimaldi89",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -39,7 +39,7 @@
   ],
   "main": "./extension.js",
   "scripts": {
-    "test": "node test/run.js && node test/scenario.js",
+    "test": "node test/run.js && node test/scenario.js && node test/perf.js",
     "package": "npx --yes @vscode/vsce package"
   },
   "activationEvents": [
@@ -74,7 +74,7 @@
     "viewsWelcome": [
       {
         "view": "branchLineage.home",
-        "contents": "See where each branch forked from, which branches came back to main (even deleted ones) and whether a fix has reached every release or hotfix branch.\n[Open Branch Graph](command:branchLineage.open)\nThe graph opens in an editor tab. Clicking the Branch Lineage icon opens it too.\n[Quick start](https://github.com/grimaldi89/branch-lineage#quick-start-shipping-a-fix-through-a-hotfix-branch)"
+        "contents": "See where each branch forked from, what each merged PR brought into main and whether a fix has reached every release or hotfix branch.\n[Open Branch Graph](command:branchLineage.open)\nThe graph opens in an editor tab. Clicking the Branch Lineage icon opens it too.\n[Quick start](https://github.com/grimaldi89/branch-lineage#quick-start-shipping-a-fix-through-a-hotfix-branch)"
       }
     ],
     "menus": {
@@ -97,7 +97,7 @@
           "type": "number",
           "default": 300,
           "minimum": 10,
-          "description": "How many recent merges of the focus branch to analyze when listing merged branches (including deleted ones)."
+          "description": "How many recent merges of the focus branch to analyze when listing merged branches."
         },
         "branchLineage.maxCommits": {
           "type": "number",

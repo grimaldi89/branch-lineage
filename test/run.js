@@ -321,6 +321,24 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.ok(all.commits.some((c) => c.h === R.fix), 'everything is back');
   });
 
+  await test('nearest tag of a fork point is cached, and refreshed when the tags change', async () => {
+    const p = newPanel(R.dir);
+    await p.load({});
+    const before = lastPost('branches').branches.find((b) => b.name === 'feature/open');
+    assert.strictEqual(before.fork, R.merge);
+    git(R.dir, 'tag', 'v1.5', R.merge);
+    try {
+      await p.load({});
+      const after = lastPost('branches').branches.find((b) => b.name === 'feature/open');
+      assert.notStrictEqual(before.forkTag, 'v1.5');
+      assert.strictEqual(after.forkTag, 'v1.5', 'the new tag on the fork point replaces the cached one');
+    } finally {
+      git(R.dir, 'tag', '-d', 'v1.5');
+    }
+    await p.load({});
+    assert.strictEqual(lastPost('branches').branches.find((b) => b.name === 'feature/open').forkTag, before.forkTag, 'and goes away with it');
+  });
+
   await test('Gitea merge: name, PR and deleted branch', () => {
     const m = br.merges.find((x) => x.merge === R.merge);
     assert.ok(m, 'merge found');
