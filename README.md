@@ -5,7 +5,7 @@
 A full graph of every branch in your repository (local, remote and tags), built to answer three questions:
 
 - **Where did this branch fork from?** The real fork point, even after `main` has been merged into the branch.
-- **What has already come back to `main`?** Including branches that were deleted, rebuilt from their merge commit.
+- **What did each merged PR bring into `main`?** Its own commits, where it forked from and when it came back. Click it to light up only those commits in the graph.
 - **Has this hotfix reached every release?** Branch by branch: contained, applied via cherry-pick, or missing.
 
 It was built for teams that ship urgent fixes through a **hotfix branch** (or a backport): the fix goes into `main` through the usual review, then a new branch is cut from the commit that is running in production and receives only that fix, by cherry-pick. That's the release-branch flow of trunk-based development and GitLab Flow's "upstream first"; GitFlow's `hotfix/*` branches, cut from the production tag, raise the same questions. Branch Lineage makes it easy to check, before shipping, that the branch **started from the right commit** and **carries only the fix**.
@@ -50,7 +50,7 @@ Branch Lineage is a companion to a git graph, not a replacement. Keep using [Git
 | Question | With a regular git graph | With Branch Lineage |
 |---|---|---|
 | Where did this branch fork from? | Follow the lines by eye, or use `merge-base`, which moves to the latest merge once `main` is merged into the branch | The fork point along the branch's first-parent line, which stays put; nearest tag and date included |
-| Which branches were merged, including deleted ones? | A deleted branch leaves only its merge commit behind | Rebuilt from merge commits: name, pull request, fork point, merge date and commit count |
+| What exactly did a merged PR bring in? | You see the merge commit, then follow its second parent by eye to find which commits came with it and where they started | Every merge listed with its PR, fork point, merge date and commit count; click one to highlight just its commits |
 | Has this hotfix reached every release? | Check each branch (`git branch --contains`), and spot cherry-picks yourself | One matrix: contains / via cherry-pick (with the equivalent commit) / missing, plus the command to fix a missing one |
 
 ## Opening it
@@ -71,7 +71,7 @@ Branch Lineage is a companion to a git graph, not a replacement. Keep using [Git
 **Focus + branch list (left)**
 - The **Focus** selector sets the reference branch. By default it **follows the current checkout**: on `main`, the list shows everything that forked from `main`, and it reloads by itself when you switch branches. You can also pin a branch such as `origin/main`.
 - **Not in main yet:** branches with commits that are not in the focus branch yet. Each one shows how many commits only it has (`3 new`), where it forked from (the tag, when one sits on that commit, or the hash) and how many focus commits it is missing (`8 behind`).
-- **Merged into main:** branches that came back into the focus branch through a merge commit, **including deleted ones**. Those are rebuilt from the merge, and the name comes from the message (`Merge branch 'x'`, `Merge pull request #N from ...`, Gitea's `Merge pull request 'title' (#N) from x into main`, etc.). Each one shows the PR number, the merge date and how many commits it brought in.
+- **Merged into main:** branches that came back into the focus branch through a merge commit. The name comes from the merge message (`Merge branch 'x'`, `Merge pull request #N from ...`, Gitea's `Merge pull request 'title' (#N) from x into main`, etc.). Each one shows the PR number, the merge date and how many commits it brought in. Everything is read from the merge commit itself, so it still works after the branch is deleted.
 - **Already in main:** branches whose commits are all in the focus with no merge commit of their own (fast-forward, rebase or an idle branch), with `= main` or how far behind they are.
 - Each section title has an **ⓘ** that explains it. Hover a branch for the rest: fork hash and date, the fork commit's message, the nearest tag and the merge commit.
 - Branches matching the hotfix pattern are pinned to the top.
