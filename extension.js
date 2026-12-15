@@ -301,7 +301,14 @@ class GraphPanel {
     this.panel.webview.postMessage(msg);
   }
 
+  /** Branch names chosen in "Branches shown", or null to show every branch. */
+  visibleBranches() {
+    const v = this.context.workspaceState.get(`visibleBranches:${this.root}`);
+    return Array.isArray(v) ? v : null;
+  }
+
   revArgs() {
+    if (this.revSpec) return this.revSpec;
     const c = this.cfg();
     const args = ['--branches'];
     if (c.get('showRemoteBranches', true)) args.push('--remotes');
@@ -325,6 +332,9 @@ class GraphPanel {
         return this.commitDetails(m.hash);
       case 'branchDetails':
         return this.branchDetails(m.ref);
+      case 'setVisibleBranches':
+        await this.context.workspaceState.update(`visibleBranches:${this.root}`, Array.isArray(m.names) ? m.names : undefined);
+        return this.load({});
       case 'setMainRef':
         await this.context.workspaceState.update(`mainRef:${this.root}`, m.ref || undefined);
         return this.load({});
@@ -579,6 +589,13 @@ class GraphPanel {
       const headBranch = headBranchOut ? headBranchOut.trim() : null;
       const mainRef = this.resolveMainRef(refs, headBranch);
       this.mainRef = mainRef;
+      // "Branches shown": walk only the chosen branches, plus the focus and the checkout.
+      const chosen = this.visibleBranches();
+      const shown = chosen ? new Set(chosen) : null;
+      const isShown = (r) => !shown || r.type === 'tag' || shown.has(r.name) || (mainRef && r.full === mainRef.full);
+      this.revSpec = shown
+        ? [...new Set([...refs.filter((r) => r.type !== 'tag' && isShown(r)).map((r) => r.full), 'HEAD'])]
+        : null;
       const logOut = await this.git([
         '-c',
         'log.showSignature=false',
@@ -602,7 +619,10 @@ class GraphPanel {
 
       const showRemotes = c.get('showRemoteBranches', true);
       const showTags = c.get('showTags', true);
-      const visibleRefs = refs.filter((r) => (r.type !== 'remote' || showRemotes) && (r.type !== 'tag' || showTags));
+      const loaded = shown ? new Set(commits.map((x) => x.h)) : null;
+      const visibleRefs = refs.filter(
+        (r) => (r.type !== 'remote' || showRemotes) && (r.type !== 'tag' || showTags) && isShown(r) && (!loaded || r.type !== 'tag' || loaded.has(r.hash))
+      );
 
       // If the focus is a local branch with an upstream, warn when it is out of date.
       let upstream = null;
@@ -627,6 +647,8 @@ class GraphPanel {
         followCheckout: this.followCheckout,
         upstream,
         allBranches: refs.filter((r) => r.type !== 'tag').map((r) => r.name),
+        visibleBranches: chosen,
+        remoteBranches: refs.filter((r) => r.type === 'remote').map((r) => r.name),
         hasMore,
         limit: this.limit,
         highlightPattern: c.get('highlightPattern', ''),
@@ -980,6 +1002,7 @@ class GraphPanel {
   <button id="btnSidebar" title="Show/hide branch list">☰ Branches</button>
   <span id="repoName"></span>
   <label class="base" title="Focus branch: the list shows every branch that forked from it">Focus <select id="mainRef"></select></label>
+  <button id="btnShown" title="Choose which branches the graph shows">Branches shown: all</button>
   <input id="search" type="text" placeholder="Search hash, message, author or branch (Enter / Shift+Enter)">
   <span id="searchInfo"></span>
   <span class="spacer"></span>
@@ -1007,6 +1030,7 @@ class GraphPanel {
   </section>
 </div>
 <div id="ctxMenu" class="hidden"></div>
+<div id="shownPicker" class="hidden"></div>
 <script nonce="${nonce}" src="${layoutJs}"></script>
 <script nonce="${nonce}" src="${js}"></script>
 </body>

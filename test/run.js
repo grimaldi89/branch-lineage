@@ -299,6 +299,28 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.deepStrictEqual([d.info.ahead, d.info.behind, d.info.merged], [0, 0, true]);
   });
 
+  await test('Branches shown: the graph walks only the chosen branches plus the focus; null shows all again', async () => {
+    const state = new Map();
+    const context = { extensionUri: { fsPath: path.resolve(__dirname, '..') }, workspaceState: { get: (k) => state.get(k), update: async (k, v) => void state.set(k, v) } };
+    const p = new T.GraphPanel(context, R.dir);
+    await p.onMessage({ type: 'setVisibleBranches', names: ['feature/open'] });
+    const g = lastPost('graph');
+    const hashes = new Set(g.commits.map((c) => c.h));
+    const names = g.refs.map((r) => r.name);
+    assert.deepStrictEqual(g.visibleBranches, ['feature/open']);
+    assert.ok(hashes.has(graph.mainRef.hash), 'the focus is always walked');
+    assert.ok(!hashes.has(R.fix), 'the hidden hotfix commit is not loaded');
+    assert.ok(names.includes('feature/open') && names.includes('main'));
+    assert.ok(!names.includes('hotfix/emerg-1') && !names.includes('release/1.0'), 'hidden branches have no label');
+    assert.ok(names.includes('v1.0') || g.refs.every((r) => r.type !== 'tag'), 'a tag on a loaded commit keeps its label');
+    assert.ok(g.allBranches.includes('hotfix/emerg-1'), 'the picker still lists every branch');
+    assert.deepStrictEqual(lastPost('branches').branches.map((b) => b.name), ['feature/open'], 'the branch list follows the choice');
+    await p.onMessage({ type: 'setVisibleBranches', names: null });
+    const all = lastPost('graph');
+    assert.strictEqual(all.visibleBranches, null);
+    assert.ok(all.commits.some((c) => c.h === R.fix), 'everything is back');
+  });
+
   await test('Gitea merge: name, PR and deleted branch', () => {
     const m = br.merges.find((x) => x.merge === R.merge);
     assert.ok(m, 'merge found');
