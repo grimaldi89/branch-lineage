@@ -30,6 +30,8 @@
     btnMore: $('#btnMore'),
     details: $('#details'),
     ctxMenu: $('#ctxMenu'),
+    btnShown: $('#btnShown'),
+    shownPicker: $('#shownPicker'),
   };
   const ctx = el.canvas.getContext('2d');
 
@@ -177,7 +179,10 @@
         .map((n) => `<option value="${esc(n)}"${!m.followCheckout && m.mainRef && m.mainRef.name === n ? ' selected' : ''}>${esc(n)}</option>`)
         .join('');
 
-    el.countInfo.textContent = `${S.commits.length} commits${m.hasMore ? ' (more available)' : ''} · ${m.refs.length} refs`;
+    el.countInfo.innerHTML =
+      esc(`${S.commits.length} commits${m.hasMore ? ' (more available)' : ''} · ${m.refs.length} refs`) +
+      (m.visibleBranches ? ` · <b>${shownCount()} of ${m.allBranches.length} branches shown</b> <a href="#" data-showall>show all</a>` : '');
+    updateShownButton();
     el.btnMore.classList.toggle('hidden', !m.hasMore);
 
     S.branches = null;
@@ -818,6 +823,86 @@
     updateSearchInfo();
   }
 
+  // ---------- "Branches shown" ----------
+  /** Names the graph walks: the chosen ones (or every branch) plus the focus, which is always shown. */
+  function shownSet() {
+    const m = S.data;
+    const set = new Set(m.visibleBranches || m.allBranches);
+    if (m.mainRef) set.add(m.mainRef.name);
+    return set;
+  }
+  function shownCount() {
+    const all = new Set(S.data.allBranches);
+    return [...shownSet()].filter((n) => all.has(n)).length;
+  }
+  function updateShownButton() {
+    const f = !!(S.data && S.data.visibleBranches);
+    el.btnShown.textContent = f ? `Branches shown: ${shownCount()} of ${S.data.allBranches.length}` : 'Branches shown: all';
+    el.btnShown.classList.toggle('filtered', f);
+  }
+  function setShown(names) {
+    // Every branch chosen = no filter, so new branches show up too.
+    const all = S.data.allBranches;
+    const keep = names && all.every((n) => names.includes(n)) ? null : names;
+    hidePicker();
+    vscode.postMessage({ type: 'setVisibleBranches', names: keep });
+  }
+  function hideBranch(name) {
+    setShown([...shownSet()].filter((n) => n !== name));
+  }
+  function showOnly(name) {
+    setShown([name]);
+  }
+  function hidePicker() {
+    el.shownPicker.classList.add('hidden');
+  }
+  function openPicker() {
+    const m = S.data;
+    if (!m) return;
+    const checked = shownSet();
+    const focus = m.mainRef ? m.mainRef.name : null;
+    const remote = new Set(m.remoteBranches || []);
+    const names = m.allBranches.slice().sort();
+    const isRemote = (n) => remote.has(n);
+    const row = (n) => {
+      const locked = n === focus;
+      return `<label class="${locked ? 'locked' : ''}" title="${locked ? 'The focus is always shown' : esc(n)}"><input type="checkbox" value="${esc(n)}"${checked.has(n) ? ' checked' : ''}${locked ? ' disabled' : ''}> <span class="${isSpecial(n) ? 'special-text' : ''}">${esc(n)}</span>${locked ? ' <span class="muted">(focus)</span>' : ''}</label>`;
+    };
+    const local = names.filter((n) => !isRemote(n));
+    const remotes = names.filter(isRemote);
+    el.shownPicker.innerHTML = `
+      <div class="sp-head"><input type="text" id="spFilter" placeholder="Filter…"><button class="mini" data-sp="all">all</button><button class="mini" data-sp="none">none</button></div>
+      <div class="sp-list">
+        ${local.length ? `<div class="sp-grp">Local</div>${local.map(row).join('')}` : ''}
+        ${remotes.length ? `<div class="sp-grp">Remote</div>${remotes.map(row).join('')}` : ''}
+      </div>
+      <div class="sp-foot"><span class="muted" id="spCount"></span><span class="spacer"></span><button data-sp="cancel">Cancel</button><button data-sp="apply">Apply</button></div>`;
+    const r = el.btnShown.getBoundingClientRect();
+    el.shownPicker.style.left = Math.max(4, Math.min(r.left, window.innerWidth - 344)) + 'px';
+    el.shownPicker.style.top = r.bottom + 4 + 'px';
+    el.shownPicker.classList.remove('hidden');
+    const boxes = () => [...el.shownPicker.querySelectorAll('.sp-list input')];
+    const count = () => ($('#spCount').textContent = `${boxes().filter((b) => b.checked).length} of ${names.length}`);
+    count();
+    const filter = $('#spFilter');
+    filter.focus();
+    filter.addEventListener('input', () => {
+      const q = filter.value.trim().toLowerCase();
+      for (const b of boxes()) b.closest('label').style.display = !q || b.value.toLowerCase().includes(q) ? '' : 'none';
+    });
+    el.shownPicker.onchange = count;
+    el.shownPicker.onclick = (e) => {
+      const act = e.target.closest('[data-sp]');
+      if (!act) return;
+      const visible = boxes().filter((b) => b.closest('label').style.display !== 'none' && !b.disabled);
+      if (act.dataset.sp === 'all') visible.forEach((b) => (b.checked = true));
+      if (act.dataset.sp === 'none') visible.forEach((b) => (b.checked = false));
+      if (act.dataset.sp === 'cancel') hidePicker();
+      if (act.dataset.sp === 'apply') setShown(boxes().filter((b) => b.checked).map((b) => b.value));
+      count();
+    };
+  }
+
   // ---------- context menu ----------
   function showMenu(x, y, items) {
     el.ctxMenu.innerHTML = items.map((it, i) => (it === '-' ? '<div class="sep"></div>' : `<div class="item" data-mi="${i}">${esc(it.label)}</div>`)).join('');
@@ -859,6 +944,10 @@
         if (r.type !== 'tag') {
           items.push({ label: `Highlight branch: ${r.name}`, run: () => selectBranch(r.name) });
           items.push({ label: `Focus on ${r.name}`, run: () => setFocus(r.name) });
+          if (!S.data.mainRef || r.name !== S.data.mainRef.name) {
+            items.push({ label: `Hide ${r.name} from the graph`, run: () => hideBranch(r.name) });
+            items.push({ label: `Show only ${r.name} (and the focus)`, run: () => showOnly(r.name) });
+          }
         }
       }
     }
@@ -884,6 +973,10 @@
     if (isMerge && x.pr) items.push({ label: `Open PR #${x.pr} on remote`, run: () => openRemote('pr', x.pr, x.merge) });
     if (isMerge) items.push({ label: 'Open merge commit on remote', run: () => openRemote('commit', x.merge) });
     if (focusable) items.push('-', { label: `Focus on ${focusable}`, run: () => setFocus(focusable) });
+    if (!isMerge && x.name) {
+      items.push({ label: 'Hide this branch from the graph', run: () => hideBranch(x.name) });
+      items.push({ label: 'Show only this branch (and the focus)', run: () => showOnly(x.name) });
+    }
     return items;
   }
 
@@ -970,8 +1063,15 @@
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#ctxMenu')) hideMenu();
+    if (!e.target.closest('#shownPicker, #btnShown')) hidePicker();
+    const all = e.target.closest('[data-showall]');
+    if (all) {
+      e.preventDefault();
+      setShown(null);
+    }
   });
 
+  el.btnShown.addEventListener('click', () => (el.shownPicker.classList.contains('hidden') ? openPicker() : hidePicker()));
   $('#btnRefresh').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
   $('#btnFetch').addEventListener('click', () => vscode.postMessage({ type: 'fetch' }));
   $('#btnSettings').addEventListener('click', () => vscode.postMessage({ type: 'openSettings' }));
@@ -1020,6 +1120,7 @@
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (e.key === 'Escape') {
       hideMenu();
+      hidePicker();
       if (S.sel) clearSelection();
       else hideDetails();
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
