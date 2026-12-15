@@ -550,8 +550,6 @@
     let html = '';
     if (d && d.upstream && d.upstream.behind > 0)
       html += `<div class="sb-warn">⚠ ${esc(fn)} is ${d.upstream.behind} commit(s) behind ${esc(d.upstream.name)}. Fetch/pull, or focus on ${esc(d.upstream.name)} to see the remote state.</div>`;
-    html += `<div class="sb-info">Focus: <b>${esc(fn)}</b>${d && d.followCheckout ? ' <span class="muted">(follows checkout)</span>' : ''}</div>`;
-
     const match = (...names) => !f || names.some((n) => n && n.toLowerCase().includes(f));
     const bySpecialThenDate = (da, db, na, nb) => (isSpecial(nb) ? 1 : 0) - (isSpecial(na) ? 1 : 0) || (db || 0) - (da || 0);
 
@@ -562,20 +560,24 @@
       return;
     }
 
+    // One short line under each name; the rest goes in the tooltip and in the panel that opens on click.
     const open = S.branches.filter((b) => !b.merged && match(b.name));
     open.sort((a, b) => bySpecialThenDate(a.date, b.date, a.name, b.name));
     html += section(
       'open',
-      `Open — not yet in ${fn} (${open.length})`,
+      `Not in ${fn} yet (${open.length})`,
       open
         .map((b) => {
-          const meta = b.error
-            ? `<div class="br-meta muted">no history in common with ${esc(fn)}</div>`
-            : `<div class="br-meta"><span class="fork" title="fork point">⑂ ${b.fork ? short(b.fork) : '—'}</span> ${fmtDay(b.forkDate)} · <span title="commits only on this branch">↑${b.ahead}</span> <span title="commits of ${esc(fn)} missing from this branch">↓${b.behind}</span></div>` +
-              (b.forkSubject ? `<div class="br-sub" title="${esc(b.forkSubject)}">${b.forkTag ? `<span class="tagmini">🏷 ${esc(b.forkTag)}</span> ` : ''}${esc(b.forkSubject)}</div>` : '');
-          return entryHtml('b:' + b.name, b.name, b.type, meta);
+          if (b.error) return entryHtml('b:' + b.name, b.name, b.type, `<div class="br-meta muted">no history in common with ${esc(fn)}</div>`);
+          const from = exactTag(b.fork) || short(b.fork);
+          const meta = `<div class="br-meta">from <span class="fork">${esc(from || '—')}</span>${b.behind ? ` · ${b.behind} behind` : ''}</div>`;
+          const tip =
+            `${b.name}\n${b.ahead} commit(s) only on this branch, ${b.behind} commit(s) of ${fn} missing from it\n` +
+            `Forked from ${short(b.fork) || '—'} ${fmtDay(b.forkDate)}${b.forkSubject ? ` — ${b.forkSubject}` : ''}${b.forkTag ? ` (${b.forkTag})` : ''}`;
+          return entryHtml('b:' + b.name, b.name, b.type, meta, cnt(`${b.ahead} new`, `${b.ahead} commit(s) not in ${fn}`), tip);
         })
-        .join('')
+        .join(''),
+      `Branches with commits that ${fn} does not have. "new" = commits only on the branch; "behind" = commits of ${fn} it does not have.`
     );
 
     if (!onlyOpen) {
@@ -585,38 +587,63 @@
         `Merged into ${fn} (${merges.length})`,
         merges
           .map((x) => {
-            const label = mergeLabel(x);
-            const gone = x.refs.length ? '' : ' <span class="gone" title="The branch was deleted; rebuilt from the merge commit">deleted</span>';
-            const meta =
-              `<div class="br-meta"><span class="fork" title="fork point">⑂ ${short(x.fork)}</span> ${fmtDay(x.forkDate)} → <span class="mergedat" title="merge commit">⤵ ${short(x.merge)}</span> ${fmtDay(x.mergeDate)} · ${x.count} commit(s)</div>` +
-              (x.forkTag ? `<div class="br-sub"><span class="tagmini">🏷 forked from ${esc(x.forkTag)}</span></div>` : '');
-            return entryHtml('m:' + x.id, label, x.refs.length ? 'merged' : 'deleted', meta, gone);
+            const name = x.name.replace(/ \(PR #\d+\)$/, '');
+            const meta = `<div class="br-meta">${fmtDay(x.mergeDate)} · ${x.count} commit${x.count === 1 ? '' : 's'}${x.refs.length ? '' : ' · <span class="gone-txt">branch deleted</span>'}</div>`;
+            const tip =
+              `${mergeLabel(x)}${x.refs.length ? '' : '\nThe branch was deleted; rebuilt from the merge commit'}\n` +
+              `Forked from ${short(x.fork)} ${fmtDay(x.forkDate)}${x.forkTag ? ` (${x.forkTag})` : ''}\nMerged by ${short(x.merge)} ${fmtDay(x.mergeDate)}`;
+            return entryHtml('m:' + x.id, name, x.refs.length ? 'merged' : 'deleted', meta, x.pr ? `<span class="pr">#${x.pr}</span>` : '', tip);
           })
-          .join('') + `<div class="sb-foot">last ${S.mergeLimit} merges of ${esc(fn)} (mergedHistory setting)</div>`
+          .join('') + (merges.length >= S.mergeLimit ? `<div class="sb-foot">only the last ${S.mergeLimit} merges (mergedHistory setting)</div>` : ''),
+        `Branches brought into ${fn} by a merge commit, including deleted ones. Looks at the last ${S.mergeLimit} merges (mergedHistory setting).`
       );
 
       const contained = S.branches.filter((b) => b.merged && !b.mergeId && match(b.name));
       contained.sort((a, b) => (b.date || 0) - (a.date || 0));
       html += section(
         'contained',
-        `Already in ${fn}, no merge commit (${contained.length})`,
-        contained.map((b) => entryHtml('b:' + b.name, b.name, b.type, `<div class="br-meta muted">fast-forward, rebase or idle branch · tip ${short(b.tip)}</div>`)).join('')
+        `Already in ${fn} (${contained.length})`,
+        contained
+          .map((b) =>
+            entryHtml(
+              'b:' + b.name,
+              b.name,
+              b.type,
+              '',
+              b.behind ? cnt(`${b.behind} behind`, `${b.behind} commit(s) of ${fn} missing from this branch`, 'dim') : cnt(`= ${fn}`, `Same commit as ${fn}`, 'dim'),
+              `${b.name}\nEverything on it is already in ${fn}, with no merge commit (fast-forward, rebase or an idle branch)\nTip ${short(b.tip)}`
+            )
+          )
+          .join(''),
+        `Everything on these branches is already in ${fn}, with no merge commit of their own: fast-forward, rebase, or a branch nobody has committed to since.`
       );
     }
     el.branchList.innerHTML = html;
   }
 
-  function section(id, title, body) {
+  function section(id, title, body, help) {
     const closed = !!S.collapsed[id];
-    return `<div class="sec${closed ? ' closed' : ''}"><div class="sec-h" data-sec="${id}">${closed ? '▸' : '▾'} ${esc(title)}</div>${closed ? '' : `<div class="sec-b">${body || '<div class="sb-empty">none</div>'}</div>`}</div>`;
+    const info = help ? ` <span class="sec-help" title="${esc(help)}">ⓘ</span>` : '';
+    return `<div class="sec${closed ? ' closed' : ''}"><div class="sec-h" data-sec="${id}">${closed ? '▸' : '▾'} ${esc(title)}${info}</div>${closed ? '' : `<div class="sec-b">${body || '<div class="sb-empty">none</div>'}</div>`}</div>`;
   }
 
-  function entryHtml(key, label, type, meta, suffix = '') {
+  function cnt(text, title, cls = '') {
+    return `<span class="cnt ${cls}" title="${esc(title)}">${esc(text)}</span>`;
+  }
+
+  /** The tag that sits exactly on this commit, if any. */
+  function exactTag(hash) {
+    const t = hash && (S.refsByHash.get(hash) || []).find((r) => r.type === 'tag');
+    return t ? t.name : null;
+  }
+
+  function entryHtml(key, label, type, meta, suffix = '', tip = label) {
     const sel = S.sel && S.sel.key === key;
     const ico = { remote: '☁', head: '⎇', merged: '⤵', deleted: '⤵' }[type] || '⎇';
+    const icoTitle = { remote: 'remote branch', head: 'local branch', merged: 'merged branch', deleted: 'merged branch, deleted' }[type] || '';
     return (
-      `<div class="br${sel ? ' selected' : ''}${isSpecial(label) ? ' special' : ''}${type === 'deleted' ? ' deleted' : ''}" data-entry="${esc(key)}">` +
-      `<div class="br-name"><span class="ico">${ico}</span><span class="nm" title="${esc(label)}">${esc(label)}</span>${suffix}</div>` +
+      `<div class="br${sel ? ' selected' : ''}${isSpecial(label) ? ' special' : ''}${type === 'deleted' ? ' deleted' : ''}" data-entry="${esc(key)}" title="${esc(tip)}">` +
+      `<div class="br-name"><span class="ico" title="${icoTitle}">${ico}</span><span class="nm">${esc(label)}</span><span class="spacer"></span>${suffix}</div>` +
       meta +
       `</div>`
     );

@@ -265,3 +265,9 @@ table.rel td { padding: 0 8px 0 0; white-space: nowrap; }
 .pill.merged { background: rgba(63, 185, 80, 0.2); color: var(--main); }
 .badge-merged { background: var(--main); color: #000; font-weight: 600; }
 #countInfo a { color: var(--vscode-textLink-foreground, #4daafc); }
+.cnt { font-size: 10px; padding: 0 5px; border-radius: 8px; background: rgba(128, 128, 128, 0.22); color: var(--vscode-foreground, #ccc); flex-shrink: 0; white-space: nowrap; }
+.cnt.dim { background: none; color: var(--muted); padding: 0; }
+.br-name .pr { font-size: 11px; color: var(--muted); flex-shrink: 0; }
+.br-meta .gone-txt { font-style: italic; }
+.sec-help { cursor: help; font-weight: normal; opacity: 0.8; text-transform: none; }
+.br.selected .cnt, .br.selected .pr { color: inherit; }
