@@ -9,9 +9,9 @@ const SEP = '\x1f';
 const REC = '\x1e';
 
 /** Runs git and returns stdout. With allowFail, resolves to null on error. */
-function runGit(cwd, args, { allowFail = false } = {}) {
+function runGit(cwd, args, { allowFail = false, input = null } = {}) {
   return new Promise((resolve, reject) => {
-    cp.execFile(
+    const child = cp.execFile(
       'git',
       args,
       {
@@ -29,6 +29,10 @@ function runGit(cwd, args, { allowFail = false } = {}) {
         resolve(stdout);
       }
     );
+    if (input !== null) {
+      child.stdin.on('error', () => {}); // git may exit before reading everything; the callback reports it
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -219,6 +223,7 @@ async function findRepositories() {
 }
 
 class GraphPanel {
+  static mergeWalkLimit = 400000; // commits; past this, merges are analyzed one by one
   /** @type {Map<string, GraphPanel>} */
   static panels = new Map();
 
@@ -238,6 +243,11 @@ class GraphPanel {
     this.root = root;
     this.limit = this.cfg().get('maxCommits', 3000);
     this.loadSeq = 0;
+    this.forkCache = new Map(); // "tip base" -> forkOf result; both are hashes, so it never goes stale
+    this.branchForkCache = new Map(); // "tip base" -> fork point, from forksOf
+    this.commitInfo = new Map(); // hash -> { t, s } (date, subject) of fork points
+    this.nearestTag = new Map(); // hash -> nearest tag (git describe), cleared when the tags change
+    this.tagSig = null;
     this.branches = [];
     this.mainRef = null;
     const media = vscode.Uri.joinPath(context.extensionUri, 'media');
@@ -687,24 +697,149 @@ class GraphPanel {
     return map;
   }
 
-  /** Commits unique to `tip` relative to `base`, and the fork point (via first-parent). */
+  /**
+   * Fork point of many tips against one base, in one git call: every commit the tips have and base
+   * doesn't, with its parents; each tip then follows its first parent until it leaves that set.
+   * Same answer as forkOf(tip, base).fork. Cached by (tip, base) hashes.
+   */
+  async forksOf(tips, base) {
+    const res = new Map();
+    const todo = [];
+    for (const t of new Set(tips)) {
+      const k = `${t} ${base}`;
+      if (this.branchForkCache.has(k)) res.set(t, this.branchForkCache.get(k));
+      else todo.push(t);
+    }
+    if (!todo.length) return res;
+    const out = await this.git(['rev-list', '--parents', '--stdin'], { allowFail: true, input: `${todo.join('\n')}\n^${base}\n` });
+    if (out === null) return res;
+    const firstParent = new Map();
+    for (const line of out.split('\n')) if (line) firstParent.set(line.slice(0, 40), line.slice(41, 81) || null);
+    if (this.branchForkCache.size > 20000) this.branchForkCache.clear();
+    for (const t of todo) {
+      let h = t;
+      for (let i = 0; i <= firstParent.size && firstParent.has(h); i++) h = firstParent.get(h);
+      const fork = h !== t && !firstParent.has(h) ? h : null;
+      res.set(t, fork);
+      this.branchForkCache.set(`${t} ${base}`, fork);
+    }
+    return res;
+  }
+
+  /**
+   * Fills the forkOf cache for every two-parent merge on the focus's first-parent line, in one git call:
+   * walking that line from the oldest merge up and marking what each commit brings in, a merge's second
+   * parent brings exactly the commits its first parent did not have. Same answer as forkOf(p2, p1).
+   * Falls back to forkOf (one call per merge) when the span to walk is too big.
+   */
+  async mergeSides(mergeCommits, tipHash) {
+    const todo = mergeCommits.filter((m) => m.p.length === 2 && !this.forkCache.has(`${m.p[1]} ${m.p[0]}`));
+    if (todo.length < 2) return;
+    const base = todo[todo.length - 1].p[0]; // first parent of the oldest merge still to do
+    const out = await this.git(['rev-list', '--parents', `-n${GraphPanel.mergeWalkLimit + 1}`, tipHash, `^${base}`], { allowFail: true });
+    if (out === null) return;
+    let lines = 0;
+    for (let i = out.indexOf('\n'); i !== -1 && lines <= GraphPanel.mergeWalkLimit; i = out.indexOf('\n', i + 1)) lines++;
+    if (lines > GraphPanel.mergeWalkLimit) return; // too big a span: forkOf, one merge at a time
+    const parents = new Map(); // in git's order (newest first), with the position kept for sorting
+    const pos = new Map();
+    for (const line of out.split('\n')) {
+      if (!line) continue;
+      const [h, ...p] = line.split(' ');
+      pos.set(h, parents.size);
+      parents.set(h, p);
+    }
+    const chain = [];
+    for (let h = tipHash; parents.has(h); h = parents.get(h)[0]) chain.push(h);
+    chain.reverse();
+    const want = new Set(todo.map((m) => m.h));
+    const seen = new Set();
+    const mark = (start) => {
+      const added = [];
+      const stack = [start];
+      while (stack.length) {
+        const h = stack.pop();
+        if (seen.has(h) || !parents.has(h)) continue; // outside the span: the oldest first parent has it
+        seen.add(h);
+        added.push(h);
+        for (const p of parents.get(h)) stack.push(p);
+      }
+      return added;
+    };
+    for (const c of chain) {
+      const p = parents.get(c);
+      if (want.has(c)) {
+        const unique = mark(p[1]).sort((a, b) => pos.get(a) - pos.get(b));
+        const set = new Set(unique);
+        let h = p[1];
+        for (let i = 0; i <= unique.length && set.has(h); i++) h = parents.get(h)[0];
+        const fork = unique.length && !set.has(h) ? h : null;
+        if (this.forkCache.size > 20000) this.forkCache.clear();
+        this.forkCache.set(`${p[1]} ${p[0]}`, { unique: unique.slice(0, 2000), count: unique.length, fork });
+      }
+      mark(c);
+    }
+  }
+
+  /**
+   * Commits unique to `tip` relative to `base` (count, and the first 2000), and the fork point: the first
+   * commit on tip's first-parent line that base has. One git call; `tip` and `base` are commit hashes, so
+   * the answer never changes and is cached.
+   */
   async forkOf(tip, base) {
-    const uq = await this.git(['rev-list', tip, `^${base}`], { allowFail: true });
-    const unique = (uq || '').split('\n').filter(Boolean);
-    if (!unique.length) return { unique, fork: null };
-    const set = new Set(unique);
-    const fp = await this.git(['rev-list', '--first-parent', `-n${unique.length + 1}`, tip], { allowFail: true });
-    const chain = fp ? fp.split('\n').filter(Boolean) : [];
-    return { unique, fork: chain.find((h) => !set.has(h)) || null };
+    const key = `${tip} ${base}`;
+    const hit = this.forkCache.get(key);
+    if (hit) return hit;
+    const out = await this.git(['rev-list', '--parents', tip, `^${base}`], { allowFail: true });
+    if (out === null) return { unique: [], count: 0, fork: null };
+    const firstParent = new Map();
+    const unique = [];
+    for (const line of out.split('\n')) {
+      if (!line) continue;
+      const h = line.slice(0, 40);
+      unique.push(h);
+      firstParent.set(h, line.slice(41, 81) || null);
+    }
+    let fork = null;
+    if (unique.length) {
+      let h = tip;
+      for (let i = 0; i <= unique.length && firstParent.has(h); i++) h = firstParent.get(h);
+      fork = firstParent.has(h) ? null : h;
+    }
+    const res = { unique: unique.slice(0, 2000), count: unique.length, fork };
+    if (this.forkCache.size > 20000) this.forkCache.clear();
+    this.forkCache.set(key, res);
+    return res;
   }
 
   /**
    * - branches: every existing branch compared to the focus (ahead/behind, fork point).
    * - merges: branches already integrated into the focus by a merge commit (including
    *   deleted ones), with fork point and merge commit.
+   * Both halves run at the same time; each takes a fixed number of git calls.
    */
   async analyze(branchRefs, mainRef, allRefs, seq) {
     if (!mainRef) return { branches: [], merges: [] };
+    const [branches, merges] = await Promise.all([this.analyzeBranches(branchRefs, mainRef, seq), this.analyzeMerges(mainRef, seq)]);
+    if (seq !== this.loadSeq) return { branches, merges };
+
+    // Link still-existing (already integrated) branches to the merge that brought them in.
+    const byCommit = new Map();
+    for (const m of merges) for (const h of m.unique) if (!byCommit.has(h)) byCommit.set(h, m);
+    for (const b of branches) {
+      if (!b.merged) continue;
+      const m = byCommit.get(b.tip);
+      if (m) {
+        m.refs.push(b.name);
+        b.mergeId = m.id;
+      }
+    }
+    await this.addForkInfo([...branches, ...merges], allRefs);
+    return { branches, merges };
+  }
+
+  /** Every branch against the focus: ahead/behind (one for-each-ref) and fork point (one rev-list). */
+  async analyzeBranches(branchRefs, mainRef, seq) {
     const main = mainRef.full;
     const branches = [];
     const bulk = await this.aheadBehindAll(main);
@@ -713,6 +848,7 @@ class GraphPanel {
       const info = { name: ref.name, type: ref.type, tip: ref.hash, date: ref.date, ahead: 0, behind: 0, fork: null, merged: false };
       let ab = bulk && bulk.get(ref.full);
       if (!ab) {
+        // git older than 2.41: one call per branch
         const counts = await this.git(['rev-list', '--left-right', '--count', `${main}...${ref.full}`], { allowFail: true });
         if (counts !== null) {
           const [behind, ahead] = counts.trim().split(/\s+/).map(Number);
@@ -726,17 +862,22 @@ class GraphPanel {
       }
       info.behind = ab.behind;
       info.ahead = ab.ahead;
-      if (info.ahead === 0) {
-        info.merged = true;
-      } else {
-        info.fork = (await this.forkOf(ref.full, main)).fork;
-      }
+      if (info.ahead === 0) info.merged = true;
       branches.push(info);
     });
+    if (seq !== this.loadSeq) return branches;
+    const open = branches.filter((b) => !b.merged && !b.error);
+    const openForks = await this.forksOf(open.map((b) => b.tip), mainRef.hash);
+    for (const b of open) b.fork = openForks.get(b.tip) || null;
+    return branches;
+  }
 
-    // Merges on the focus branch's first-parent line.
+  /** Merges on the focus branch's first-parent line, with what each one brought in. */
+  async analyzeMerges(mainRef, seq) {
     const mergeLimit = this.cfg().get('mergedHistory', 300);
-    const mlog = await this.git(['log', '--first-parent', '--merges', `-n${mergeLimit}`, `--format=%H${SEP}%P${SEP}%at${SEP}%an${SEP}%s`, main, '--'], { allowFail: true });
+    const mlog = await this.git(['log', '--first-parent', '--merges', `-n${mergeLimit}`, `--format=%H${SEP}%P${SEP}%at${SEP}%an${SEP}%s`, mainRef.hash, '--'], {
+      allowFail: true,
+    });
     const mergeCommits = (mlog || '')
       .split('\n')
       .filter(Boolean)
@@ -744,13 +885,14 @@ class GraphPanel {
         const [h, p, t, a, s] = l.split(SEP);
         return { h, p: p.split(' '), t: Number(t), a, s };
       });
+    await this.mergeSides(mergeCommits, mainRef.hash);
     const merges = [];
     await pool(mergeCommits, 8, async (m) => {
       if (seq !== this.loadSeq) return;
       for (let j = 1; j < m.p.length; j++) {
         const tip = m.p[j];
-        const { unique, fork } = await this.forkOf(tip, m.p[0]);
-        if (!unique.length) continue;
+        const { unique, count, fork } = await this.forkOf(tip, m.p[0]);
+        if (!count) continue;
         merges.push({
           id: `${m.h}:${j}`,
           name: parseMergeName(m.s),
@@ -762,57 +904,62 @@ class GraphPanel {
           pr: parsePrNumber(m.s),
           tip,
           fork,
-          count: unique.length,
-          unique: unique.slice(0, 2000),
+          count,
+          unique,
         });
       }
     });
     merges.sort((a, b) => b.mergeDate - a.mergeDate);
+    return merges;
+  }
 
-    // Link still-existing (already integrated) branches to the merge that brought them in.
-    const byCommit = new Map();
-    for (const m of merges) for (const h of m.unique) if (!byCommit.has(h)) byCommit.set(h, m);
-    for (const b of branches) {
-      if (!b.merged) continue;
-      const m = byCommit.get(b.tip);
-      if (m) {
-        m.refs.push(b.name);
-        b.mergeId = m.id;
-      }
-    }
-
-    // Fork-point commit info (subject, date, nearest tag), in batches.
-    const items = [...branches, ...merges];
+  /**
+   * Fork-point commit info (subject, date, nearest tag), in batches that run side by side.
+   * Subject and date of a commit never change; the nearest tag only changes when the tags do.
+   */
+  async addForkInfo(items, allRefs) {
     const forks = [...new Set(items.map((b) => b.fork).filter(Boolean))];
-    const forkInfo = new Map();
-    for (const part of chunk(forks, 200)) {
-      const out = await this.git(['log', '--no-walk=unsorted', `--format=%H${SEP}%at${SEP}%s`, ...part, '--'], { allowFail: true });
-      if (!out) continue;
-      for (const line of out.split('\n')) {
-        if (!line) continue;
-        const [h, t, s] = line.split(SEP);
-        forkInfo.set(h, { t: Number(t), s });
-      }
+    const tagSig = allRefs
+      .filter((r) => r.type === 'tag')
+      .map((r) => `${r.name} ${r.hash}`)
+      .join('\n');
+    if (tagSig !== this.tagSig) {
+      this.tagSig = tagSig;
+      this.nearestTag.clear();
     }
-    if (allRefs.some((r) => r.type === 'tag')) {
-      for (const part of chunk(forks, 200)) {
-        const out = await this.git(['describe', '--tags', '--abbrev=0', '--always', ...part], { allowFail: true });
-        if (!out) continue;
-        out.split('\n').forEach((tag, i) => {
-          const h = part[i];
-          if (h && tag && !h.startsWith(tag) && forkInfo.has(h)) forkInfo.get(h).tag = tag;
+    if (this.commitInfo.size > 50000) this.commitInfo.clear();
+    const jobs = [];
+    for (const part of chunk(forks.filter((h) => !this.commitInfo.has(h)), 200)) {
+      jobs.push(async () => {
+        const out = await this.git(['log', '--no-walk=unsorted', `--format=%H${SEP}%at${SEP}%s`, ...part, '--'], { allowFail: true });
+        for (const line of (out || '').split('\n')) {
+          if (!line) continue;
+          const [h, t, s] = line.split(SEP);
+          this.commitInfo.set(h, { t: Number(t), s });
+        }
+      });
+    }
+    if (tagSig) {
+      for (const part of chunk(forks.filter((h) => !this.nearestTag.has(h)), 200)) {
+        jobs.push(async () => {
+          const out = await this.git(['describe', '--tags', '--abbrev=0', '--always', ...part], { allowFail: true });
+          if (!out) return;
+          out.split('\n').forEach((tag, i) => {
+            const h = part[i];
+            if (h && tag) this.nearestTag.set(h, h.startsWith(tag) ? null : tag);
+          });
         });
       }
     }
+    await pool(jobs, 4, (job) => job());
     for (const b of items) {
-      const fi = b.fork && forkInfo.get(b.fork);
+      const fi = b.fork && this.commitInfo.get(b.fork);
       if (fi) {
         b.forkDate = fi.t;
         b.forkSubject = fi.s;
-        b.forkTag = fi.tag || null;
+        b.forkTag = (tagSig && this.nearestTag.get(b.fork)) || null;
       }
     }
-    return { branches, merges };
   }
 
   async ensureLoaded(hash) {
@@ -869,9 +1016,14 @@ class GraphPanel {
       cherryPickedFrom: pickedFrom,
     });
     // Slower checks (patch equivalence) arrive in a second message.
+    const have = new Set(containing);
+    const matrixRefs = this.releaseRefs(await this.readRefs());
+    const lookIn = (matrixRefs || []).filter((r) => !have.has(r.full)).map((r) => r.full);
+    if (main && inMain === null) lookIn.push(main);
+    const copies = await this.pickCopies(h, lookIn);
     const [releases, mainStatus] = await Promise.all([
-      this.releaseMatrix(h, parents, new Set(containing), pickedFrom),
-      main && inMain === null ? this.patchStatus(main, h, parents, pickedFrom) : Promise.resolve(null),
+      this.releaseMatrix(h, parents, have, pickedFrom, matrixRefs, copies),
+      main && inMain === null ? this.patchStatus(main, h, parents, pickedFrom, copies) : Promise.resolve(null),
     ]);
     if (releases || mainStatus) this.post({ type: 'commitReleases', hash: h, releases, mainStatus });
   }
@@ -882,10 +1034,32 @@ class GraphPanel {
    * `via` is found through the `(cherry picked from commit …)` line that `git cherry-pick -x` adds,
    * in either direction.
    */
-  async patchStatus(ref, hash, parents, pickedFrom) {
+  /**
+   * Commits that say "(cherry picked from commit <hash>" and are in some of `refs`, as ref -> newest such
+   * commit. One walk over all the refs, stopping at `hash` (a copy can't be in its own original's past),
+   * instead of one full-history grep per ref.
+   */
+  async pickCopies(hash, refs) {
+    const res = new Map();
+    if (!refs.length) return res;
+    const out = await this.git(['log', '--stdin', '--format=%H', '-F', `--grep=(cherry picked from commit ${hash}`], {
+      allowFail: true,
+      input: `${refs.join('\n')}\n^${hash}\n`,
+    });
+    const picks = (out || '').split('\n').filter(Boolean).slice(0, 20);
+    for (const pick of picks) {
+      const holders = await this.git(['for-each-ref', '--contains', pick, '--format=%(refname)', ...refs], { allowFail: true });
+      for (const r of (holders || '').split('\n')) if (r && !res.has(r)) res.set(r, pick);
+    }
+    return res;
+  }
+
+  async patchStatus(ref, hash, parents, pickedFrom, copies = null) {
     // 1. The -x line is proof on its own, even when the patch changed while resolving a conflict:
     //    a commit in `ref` says it was picked from `hash`, or `hash` says it was picked from a commit in `ref`.
-    const copy = await this.git(['log', ref, '-n1', '--format=%H', '-F', `--grep=(cherry picked from commit ${hash}`, '--'], { allowFail: true });
+    const copy = copies
+      ? copies.get(ref)
+      : await this.git(['log', ref, '-n1', '--format=%H', '-F', `--grep=(cherry picked from commit ${hash}`, '--'], { allowFail: true });
     if (copy && copy.trim()) return { state: 'cherry', via: copy.trim() };
     for (const orig of pickedFrom) {
       if ((await this.git(['merge-base', '--is-ancestor', orig, ref], { allowFail: true })) !== null) {
@@ -911,7 +1085,8 @@ class GraphPanel {
    * For each release/hotfix branch (highlightPattern): the commit is already in it (contains),
    * arrived via cherry-pick (equivalent patch), or is still missing.
    */
-  async releaseMatrix(hash, parents, containing, pickedFrom = []) {
+  /** The release/hotfix branches the matrix checks (highlightPattern), newest first; null without a pattern. */
+  releaseRefs(allRefs) {
     const c = this.cfg();
     let re;
     try {
@@ -922,14 +1097,19 @@ class GraphPanel {
     }
     if (!re) return null;
     const showRemotes = c.get('showRemoteBranches', true);
-    const refs = (await this.readRefs())
+    return allRefs
       .filter((r) => r.type !== 'tag' && (r.type !== 'remote' || showRemotes) && re.test(r.name))
       .sort((a, b) => b.date - a.date)
       .slice(0, 40);
+  }
+
+  async releaseMatrix(hash, parents, containing, pickedFrom = [], refs = undefined, copies = null) {
+    if (refs === undefined) refs = this.releaseRefs(await this.readRefs());
+    if (!refs) return null;
     const out = [];
     await pool(refs, 4, async (r) => {
       const row = { name: r.name, type: r.type, date: r.date, state: 'contains', via: null };
-      if (!containing.has(r.full)) Object.assign(row, await this.patchStatus(r.full, hash, parents, pickedFrom));
+      if (!containing.has(r.full)) Object.assign(row, await this.patchStatus(r.full, hash, parents, pickedFrom, copies));
       out.push(row);
     });
     out.sort((a, b) => b.date - a.date || a.name.localeCompare(b.name));
@@ -977,7 +1157,7 @@ class GraphPanel {
     if (counts !== null) [info.behind, info.ahead] = counts.trim().split(/\s+/).map((n) => Number(n) || 0);
     if (info.ahead) {
       info.merged = false;
-      info.fork = (await this.forkOf(ref.full, main)).fork;
+      info.fork = (await this.forkOf(ref.hash, this.mainRef.hash)).fork;
     }
     return info;
   }

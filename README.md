@@ -139,6 +139,19 @@ We follow the branch's main line (*first-parent*) from its tip until we reach th
 
 The extension only reads the repository: it never checks out, resets or pushes. The only command that changes anything is **Fetch** (`git fetch --all --prune`), which updates remote branches.
 
+## Large repositories
+
+The branch list takes a fixed number of git calls however many branches and merges the repository has (about 20), and a reload only redoes what changed. On a synthetic repository with 30,000 commits, 830 branches and 300 merges, the list is ready in under a second; on Prometheus (22,000 commits, 480 branches), in about a quarter of a second.
+
+Git answers faster when the repository has a *commit-graph* file. `git gc` and `git maintenance` write it, so most repositories that have been around for a while already have one; a fresh clone may not. The extension never writes to the repository, so it does not create it. To create it yourself:
+
+```bash
+git commit-graph write --reachable    # once
+git maintenance start                 # or keep it up to date in the background
+```
+
+On that synthetic repository it takes the commit details panel (with the release matrix) from 1.3 s to 0.2 s.
+
 ## Development
 
 There are no dependencies and no build step. Open this folder in VS Code and press **F5** (Extension Development Host).
@@ -147,6 +160,8 @@ There are no dependencies and no build step. Open this folder in VS Code and pre
 node test/run.js                       # tests: create a temporary git repository and exercise the backend
 node test/scenario.js                  # a team's week (PRs, deleted branches, release tag, hotfix) checked end to end
 node test/scenario.js --keep ~/demo    # same, and keep the repository to open it in VS Code
+node test/perf.js                      # a synthetic large repository: git calls per action and time limits
+node test/perf.js --scale 3 --keep ~/big   # 3x bigger, and keep it
 npx @vscode/vsce package               # builds branch-lineage-<version>.vsix
 python3 scripts/build_vsix.py          # alternative without node
 ```

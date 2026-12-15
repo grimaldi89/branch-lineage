@@ -39,7 +39,7 @@
   ],
   "main": "./extension.js",
   "scripts": {
-    "test": "node test/run.js && node test/scenario.js",
+    "test": "node test/run.js && node test/scenario.js && node test/perf.js",
     "package": "npx --yes @vscode/vsce package"
   },
   "activationEvents": [
