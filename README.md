@@ -70,12 +70,18 @@ Branch Lineage is a companion to a git graph, not a replacement. Keep using [Git
 
 **Focus + branch list (left)**
 - The **Focus** selector sets the reference branch. By default it **follows the current checkout**: on `main`, the list shows everything that forked from `main`, and it reloads by itself when you switch branches. You can also pin a branch such as `origin/main`.
-- **Open:** branches with commits that are not in the focus branch yet. Each one shows its fork point (`⑂ hash` + date + nearest tag), `↑` commits only on the branch and `↓` focus commits the branch is missing.
-- **Merged:** branches that came back into the focus branch through a merge commit, **including deleted ones**. Those are rebuilt from the merge, and the name comes from the message (`Merge branch 'x'`, `Merge pull request #N from ...`, Gitea's `Merge pull request 'title' (#N) from x into main`, etc.). Each one shows where it forked from, when it was merged and how many commits it brought in.
-- **Already contained (no merge commit):** branches integrated by fast-forward or rebase.
+- **Not in main yet:** branches with commits that are not in the focus branch yet. Each one shows how many commits only it has (`3 new`), where it forked from (the tag, when one sits on that commit, or the hash) and how many focus commits it is missing (`8 behind`).
+- **Merged into main:** branches that came back into the focus branch through a merge commit, **including deleted ones**. Those are rebuilt from the merge, and the name comes from the message (`Merge branch 'x'`, `Merge pull request #N from ...`, Gitea's `Merge pull request 'title' (#N) from x into main`, etc.). Each one shows the PR number, the merge date and how many commits it brought in.
+- **Already in main:** branches whose commits are all in the focus with no merge commit of their own (fast-forward, rebase or an idle branch), with `= main` or how far behind they are.
+- Each section title has an **ⓘ** that explains it. Hover a branch for the rest: fork hash and date, the fork commit's message, the nearest tag and the merge commit.
 - Branches matching the hotfix pattern are pinned to the top.
 - Branches that were *squash merged* leave no branching trace in git, so they don't show up as merged.
-- Click a branch to highlight it: its unique commits stand out, the rest of the graph is dimmed and the fork point gets an orange ring.
+- Click a branch to highlight it: its unique commits stand out, the rest of the graph is dimmed and the fork point gets an orange ring. A branch with nothing of its own (already in the focus) lights up everything it holds.
+
+**Branches shown**
+- The **Branches shown** button at the top picks which branches the graph loads: a checklist of local and remote branches with a filter and *all* / *none*. Commits that only hidden branches have leave the graph, and the branch list follows the choice. The focus branch is always shown.
+- Right-click a branch, in the graph or the list, for **Hide from the graph** and **Show only this branch**. The footer says how many branches are shown and has a **show all** link.
+- The choice is kept per repository. Choosing every branch turns the filter off, so new branches show up again.
 
 **Details panel (bottom)**
 - **Commit:** parents (clickable), whether it is already in the focus branch (or only its change, via cherry-pick, with a link to the equivalent commit), where it was cherry-picked from (the `-x` line), the first tag that contains it (handy when deploys create tags), the **branches forked from it**, the branches that contain it and the changed files.
