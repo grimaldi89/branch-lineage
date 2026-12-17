@@ -321,6 +321,100 @@ const lastPost = (type) => [...posts].reverse().find((m) => m.type === type);
     assert.ok(all.commits.some((c) => c.h === R.fix), 'everything is back');
   });
 
+  await test('Load more: only the next batch, in the same order as one big load; the branches are not analyzed again', async () => {
+    const keep = config.maxCommits;
+    config.maxCommits = 3;
+    try {
+      const p = newPanel(R.dir);
+      await p.load({});
+      const first = lastPost('graph');
+      assert.strictEqual(first.commits.length, 3);
+      assert.ok(first.hasMore);
+      const got = [...first.commits];
+      const gitCalls = [];
+      const real = p.git;
+      p.git = (a, o) => (gitCalls.push(a), real.call(p, a, o));
+      let more;
+      do {
+        posts.length = 0;
+        gitCalls.length = 0;
+        await p.onMessage({ type: 'loadMore' });
+        more = lastPost('moreCommits');
+        assert.ok(more, 'a batch is appended, not a full reload');
+        assert.ok(!lastPost('graph') && !lastPost('branches'), 'the graph and the branch list are not sent again');
+        assert.ok(more.commits.length <= 3);
+        assert.ok(gitCalls.length <= 3, `${gitCalls.length} git calls`);
+        got.push(...more.commits);
+      } while (more.hasMore);
+      assert.strictEqual(more.limit, got.length + 3 - more.commits.length);
+      config.maxCommits = 1000;
+      posts.length = 0;
+      await newPanel(R.dir).load({});
+      assert.deepStrictEqual(got, lastPost('graph').commits, 'the batches put together are the whole history, in order');
+    } finally {
+      config.maxCommits = keep;
+    }
+  });
+
+  await test('Load more: a click while a batch is on its way is ignored', async () => {
+    const keep = config.maxCommits;
+    config.maxCommits = 3;
+    try {
+      const p = newPanel(R.dir);
+      await p.load({});
+      posts.length = 0;
+      await Promise.all([p.onMessage({ type: 'loadMore' }), p.onMessage({ type: 'loadMore' }), p.onMessage({ type: 'loadMore' })]);
+      assert.strictEqual(posts.filter((m) => m.type === 'moreCommits').length, 1);
+      assert.strictEqual(lastPost('moreCommits').limit, 6);
+    } finally {
+      config.maxCommits = keep;
+    }
+  });
+
+  await test('Load more: when the refs moved since the last load, everything is reloaded with one more batch', async () => {
+    const keep = config.maxCommits;
+    config.maxCommits = 3;
+    try {
+      const p = newPanel(R.dir);
+      await p.load({});
+      git(R.dir, 'branch', 'tmp/moved', 'main~1');
+      posts.length = 0;
+      await p.onMessage({ type: 'loadMore' });
+      assert.ok(!lastPost('moreCommits'), 'no batch that would not line up');
+      assert.strictEqual(lastPost('graph').commits.length, 6);
+      assert.ok(lastPost('branches'), 'the branch list is analyzed again');
+    } finally {
+      git(R.dir, 'branch', '-D', 'tmp/moved');
+      config.maxCommits = keep;
+    }
+  });
+
+  await test('Load more with "Branches shown": a tag gets its label once its commit is loaded', async () => {
+    const keep = [config.maxCommits, config.showTags];
+    config.maxCommits = 3;
+    config.showTags = true;
+    try {
+      const state = new Map([[`visibleBranches:${R.dir}`, ['feature/open']]]);
+      const context = { extensionUri: { fsPath: path.resolve(__dirname, '..') }, workspaceState: { get: (k) => state.get(k), update: async (k, v) => void state.set(k, v) } };
+      const p = new T.GraphPanel(context, R.dir);
+      posts.length = 0;
+      await p.load({});
+      assert.ok(!lastPost('graph').refs.some((r) => r.name === 'v1.0'), 'the root commit is not loaded yet');
+      const added = [];
+      let more;
+      do {
+        posts.length = 0;
+        await p.onMessage({ type: 'loadMore' });
+        more = lastPost('moreCommits');
+        added.push(...more.refs);
+      } while (more.hasMore);
+      assert.deepStrictEqual(added.map((r) => r.name), ['v1.0']);
+      assert.strictEqual(added[0].hash, R.root);
+    } finally {
+      [config.maxCommits, config.showTags] = keep;
+    }
+  });
+
   await test('nearest tag of a fork point is cached, and refreshed when the tags change', async () => {
     const p = newPanel(R.dir);
     await p.load({});

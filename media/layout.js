@@ -35,9 +35,33 @@
       return -1;
     };
 
+    // Segments of row i run from its center to the next row's, so they are written when the next
+    // commit's lane is known: from the lane state right after row i, before row i + 1 changes it.
+    // One pass, and no copy of the lane state per row, so memory grows with the segments drawn,
+    // not with rows x lanes twice over.
+    const emit = (i, row, fromNode, links, nextH, nextCol) => {
+      const h = commits[i].h;
+      const tail = nextH === null;
+      const endX = (k, l) => (!tail && l.h === nextH ? nextCol : k);
+      const segs = [];
+      for (let k = 0; k < lanes.length; k++) {
+        const l = lanes[k];
+        if (!l || l.pending) continue;
+        const own = fromNode.has(k);
+        segs.push({ x1: own ? row.col : k, x2: endX(k, l), c: l.c, from: own ? h : l.o, to: l.h, tail });
+      }
+      for (const k of links) {
+        const l = lanes[k];
+        segs.push({ x1: row.col, x2: endX(k, l), c: l.c, from: h, to: l.h, tail });
+      }
+      row.segs = segs;
+    };
+
+    let prev = null; // { i, row, fromNode, links } of the row whose segments are still to write
     for (let i = 0; i < commits.length; i++) {
       const cm = commits[i];
       let col = findLane(cm.h);
+      if (prev) emit(prev.i, prev.row, prev.fromNode, prev.links, cm.h, col);
       if (col === -1) {
         col = firstFree();
         lanes[col] = { h: cm.h, c: colorSeq++, o: null };
@@ -71,37 +95,12 @@
       }
       while (lanes.length && !lanes[lanes.length - 1]) lanes.pop();
 
-      rows[i] = {
-        col,
-        color,
-        after: lanes.map((l) => (l ? { h: l.h, c: l.c, o: l.o, pending: !!l.pending } : null)),
-        fromNode,
-        links,
-      };
+      const row = { col, color, segs: null };
+      rows[i] = row;
+      prev = { i, row, fromNode, links };
       maxLanes = Math.max(maxLanes, lanes.length, col + 1);
     }
-
-    // Second pass: turn the lane state into drawable segments.
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const next = rows[i + 1];
-      const nextH = next ? commits[i + 1].h : null;
-      const segs = [];
-      const endX = (k, l) => (next && l.h === nextH ? next.col : k);
-      row.after.forEach((l, k) => {
-        if (!l || l.pending) return;
-        const x1 = row.fromNode.has(k) ? row.col : k;
-        segs.push({ x1, x2: endX(k, l), c: l.c, from: row.fromNode.has(k) ? commits[i].h : l.o, to: l.h, tail: !next });
-      });
-      for (const k of row.links) {
-        const l = row.after[k];
-        segs.push({ x1: row.col, x2: endX(k, l), c: l.c, from: commits[i].h, to: l.h, tail: !next });
-      }
-      row.segs = segs;
-      delete row.after;
-      delete row.fromNode;
-      delete row.links;
-    }
+    if (prev) emit(prev.i, prev.row, prev.fromNode, prev.links, null, -1);
 
     return { rows, maxLanes, index };
   }
