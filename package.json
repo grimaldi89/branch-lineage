@@ -2,7 +2,7 @@
   "name": "branch-lineage",
   "displayName": "Branch Lineage",
   "description": "The questions a git graph leaves to you: where each branch forked from, what each merged PR brought in, and whether a hotfix has reached every release.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "publisher": "grimaldi89",
   "license": "MIT",
   "icon": "media/icon.png",
