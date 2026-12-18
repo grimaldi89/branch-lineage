@@ -47,6 +47,11 @@ async function pool(items, size, fn) {
   await Promise.all(workers);
 }
 
+/** Changes whenever a ref or HEAD moves, so a batch read now would not continue the shown one. */
+function refsSignature(refs, head) {
+  return `${(head || '').trim()}\n${refs.map((r) => `${r.full} ${r.hash}`).join('\n')}`;
+}
+
 function chunk(arr, n) {
   const out = [];
   for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
@@ -349,8 +354,7 @@ class GraphPanel {
         await this.context.workspaceState.update(`mainRef:${this.root}`, m.ref || undefined);
         return this.load({});
       case 'loadMore':
-        this.limit += this.cfg().get('maxCommits', 3000);
-        return this.load({});
+        return this.loadMore();
       case 'ensureLoaded':
         return this.ensureLoaded(m.hash);
       case 'openSettings':
@@ -582,6 +586,79 @@ class GraphPanel {
     return branches[0] || null;
   }
 
+  /** Commits of the graph, newest first (--date-order), skipping the first `skip`. */
+  async readLog(revArgs, skip, max) {
+    const out = await this.git([
+      '-c',
+      'log.showSignature=false',
+      'log',
+      '--date-order',
+      '--no-color',
+      ...(skip ? [`--skip=${skip}`] : []),
+      `-n${max}`,
+      `--format=${REC}%H${SEP}%P${SEP}%an${SEP}%ae${SEP}%at${SEP}%s`,
+      ...revArgs,
+      '--',
+    ]);
+    const commits = [];
+    for (const rec of out.split(REC)) {
+      if (!rec.trim()) continue;
+      const [h, p, a, e, t, s] = rec.replace(/\n$/, '').split(SEP);
+      commits.push({ h, p: p ? p.split(' ') : [], a, e, t: Number(t), s: s || '' });
+    }
+    return commits;
+  }
+
+  /**
+   * "Load more commits": reads only the next batch and sends it to be appended. The branch list and
+   * the merges don't depend on how many commits are shown, so they are not analyzed again. If the
+   * refs moved since the last load (fetch, commit, checkout), the batch would not line up with what
+   * is shown, so it falls back to a full load of everything plus one batch. A click while a batch
+   * is on its way is ignored, so repeated clicks don't pile up.
+   */
+  async loadMore() {
+    if (this.loadingMore) return;
+    const batch = this.cfg().get('maxCommits', 3000);
+    const st = this.loaded;
+    if (!st || st.seq !== this.loadSeq || !st.hasMore) {
+      this.limit += batch;
+      return this.load({});
+    }
+    this.loadingMore = true;
+    try {
+      const [refs, head] = await Promise.all([this.readRefs(), this.git(['rev-parse', '--verify', '-q', 'HEAD'], { allowFail: true })]);
+      if (st.seq !== this.loadSeq) return;
+      if (!head || refsSignature(refs, head) !== st.sig || JSON.stringify(this.revArgs()) !== JSON.stringify(st.revArgs)) {
+        this.limit = st.count + batch;
+        await this.load({});
+        return;
+      }
+      const commits = await this.readLog(st.revArgs, st.count, batch + 1);
+      if (st.seq !== this.loadSeq) return;
+      const hasMore = commits.length > batch;
+      if (hasMore) commits.length = batch;
+      this.limit = st.count + batch;
+      st.count += commits.length;
+      st.hasMore = hasMore;
+      // With "Branches shown", a tag appears once its commit is loaded.
+      let refsAdded = [];
+      if (st.hiddenTags.length) {
+        const got = new Set(commits.map((c) => c.h));
+        refsAdded = st.hiddenTags.filter((r) => got.has(r.hash));
+        st.hiddenTags = st.hiddenTags.filter((r) => !got.has(r.hash));
+      }
+      this.post({
+        type: 'moreCommits',
+        commits,
+        refs: refsAdded.map(({ hash, name, type, date }) => ({ hash, name, type, date })),
+        hasMore,
+        limit: this.limit,
+      });
+    } finally {
+      this.loadingMore = false;
+    }
+  }
+
   async load({ select } = {}) {
     const seq = ++this.loadSeq;
     this.post({ type: 'loading' });
@@ -606,24 +683,9 @@ class GraphPanel {
       this.revSpec = shown
         ? [...new Set([...refs.filter((r) => r.type !== 'tag' && isShown(r)).map((r) => r.full), 'HEAD'])]
         : null;
-      const logOut = await this.git([
-        '-c',
-        'log.showSignature=false',
-        'log',
-        '--date-order',
-        '--no-color',
-        `-n${this.limit + 1}`,
-        `--format=${REC}%H${SEP}%P${SEP}%an${SEP}%ae${SEP}%at${SEP}%s`,
-        ...this.revArgs(),
-        '--',
-      ]);
+      const revArgs = this.revArgs();
+      const commits = await this.readLog(revArgs, 0, this.limit + 1);
       if (seq !== this.loadSeq) return;
-      const commits = [];
-      for (const rec of logOut.split(REC)) {
-        if (!rec.trim()) continue;
-        const [h, p, a, e, t, s] = rec.replace(/\n$/, '').split(SEP);
-        commits.push({ h, p: p ? p.split(' ') : [], a, e, t: Number(t), s: s || '' });
-      }
       const hasMore = commits.length > this.limit;
       if (hasMore) commits.length = this.limit;
 
@@ -633,6 +695,15 @@ class GraphPanel {
       const visibleRefs = refs.filter(
         (r) => (r.type !== 'remote' || showRemotes) && (r.type !== 'tag' || showTags) && isShown(r) && (!loaded || r.type !== 'tag' || loaded.has(r.hash))
       );
+      // What "Load more" needs to fetch only the next batch: where this one ended, and the refs it was read from.
+      this.loaded = {
+        seq,
+        count: commits.length,
+        hasMore,
+        revArgs,
+        sig: refsSignature(refs, head),
+        hiddenTags: loaded && showTags ? refs.filter((r) => r.type === 'tag' && !loaded.has(r.hash)) : [],
+      };
 
       // If the focus is a local branch with an upstream, warn when it is out of date.
       let upstream = null;

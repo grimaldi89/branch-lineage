@@ -108,6 +108,9 @@
       case 'graph':
         onGraph(m);
         break;
+      case 'moreCommits':
+        onMoreCommits(m);
+        break;
       case 'branches':
         S.branches = m.branches;
         S.merges = m.merges;
@@ -137,6 +140,7 @@
         break;
       case 'error':
         flash(m.message, true);
+        if (S.data) setMoreButton(S.data.hasMore);
         break;
       case 'notice':
         flash(m.message);
@@ -152,21 +156,10 @@
     } catch (_) {
       S.highlightRe = null;
     }
-    const lay = ForkLayout.computeLayout(S.commits, m.mainRef ? m.mainRef.hash : null);
-    S.rows = lay.rows;
-    S.index = lay.index;
-    S.maxLanes = lay.maxLanes;
-
     S.children = new Map();
-    for (const c of S.commits) for (const p of c.p) S.children.set(p, (S.children.get(p) || 0) + 1);
-
     S.refsByHash = new Map();
-    for (const r of m.refs) {
-      if (!S.refsByHash.has(r.hash)) S.refsByHash.set(r.hash, []);
-      S.refsByHash.get(r.hash).push(r);
-    }
-    const order = { head: 0, remote: 1, tag: 2 };
-    for (const list of S.refsByHash.values()) list.sort((a, b) => order[a.type] - order[b.type] || a.name.localeCompare(b.name));
+    addRefs(m.refs);
+    setCommits(S.commits);
 
     el.repoName.textContent = m.repo;
     el.repoName.title = m.root;
@@ -179,11 +172,9 @@
         .map((n) => `<option value="${esc(n)}"${!m.followCheckout && m.mainRef && m.mainRef.name === n ? ' selected' : ''}>${esc(n)}</option>`)
         .join('');
 
-    el.countInfo.innerHTML =
-      esc(`${S.commits.length} commits${m.hasMore ? ' (more available)' : ''} · ${m.refs.length} refs`) +
-      (m.visibleBranches ? ` · <b>${shownCount()} of ${m.allBranches.length} branches shown</b> <a href="#" data-showall>show all</a>` : '');
+    updateCountInfo();
     updateShownButton();
-    el.btnMore.classList.toggle('hidden', !m.hasMore);
+    setMoreButton(m.hasMore);
 
     S.branches = null;
     S.merges = null;
@@ -192,9 +183,6 @@
       S.sel = null;
     }
     renderBranches();
-    updateGraphWidth();
-    el.spacer.style.height = S.commits.length * ROW + 'px';
-    computeMatches();
     flash('');
 
     if (m.select) S.selected = m.select;
@@ -209,6 +197,61 @@
       S.selected = null;
       hideDetails();
     }
+    render();
+  }
+
+  function addRefs(refs) {
+    const order = { head: 0, remote: 1, tag: 2 };
+    for (const r of refs) {
+      if (!S.refsByHash.has(r.hash)) S.refsByHash.set(r.hash, []);
+      const list = S.refsByHash.get(r.hash);
+      list.push(r);
+      list.sort((a, b) => order[a.type] - order[b.type] || a.name.localeCompare(b.name));
+    }
+  }
+
+  /** Lays out the loaded commits; `added` (the newest batch) only extends the child counts. */
+  function setCommits(commits, added = commits) {
+    S.commits = commits;
+    S.data.commits = commits;
+    const lay = ForkLayout.computeLayout(commits, S.data.mainRef ? S.data.mainRef.hash : null);
+    S.rows = lay.rows;
+    S.index = lay.index;
+    S.maxLanes = lay.maxLanes;
+    for (const c of added) for (const p of c.p) S.children.set(p, (S.children.get(p) || 0) + 1);
+    updateGraphWidth();
+    el.spacer.style.height = commits.length * ROW + 'px';
+    computeMatches();
+  }
+
+  function updateCountInfo() {
+    const m = S.data;
+    el.countInfo.innerHTML =
+      esc(`${S.commits.length} commits${m.hasMore ? ' (more available)' : ''} · ${m.refs.length} refs`) +
+      (m.visibleBranches ? ` · <b>${shownCount()} of ${m.allBranches.length} branches shown</b> <a href="#" data-showall>show all</a>` : '');
+  }
+
+  function setMoreButton(hasMore) {
+    el.btnMore.disabled = false;
+    el.btnMore.textContent = 'Load more commits';
+    el.btnMore.classList.toggle('hidden', !hasMore);
+  }
+
+  /** "Load more commits": the next batch is appended; the branch list, selection and scroll stay. */
+  function onMoreCommits(m) {
+    if (!S.data) return;
+    S.data.hasMore = m.hasMore;
+    S.data.limit = m.limit;
+    if (m.refs.length) {
+      S.data.refs = S.data.refs.concat(m.refs);
+      addRefs(m.refs);
+    }
+    setCommits(S.commits.concat(m.commits), m.commits);
+    // A branch with nothing of its own lights up what it holds: the new batch may hold more of it.
+    if (S.sel && S.sel.ancestorsOf) for (const h of ancestorsOf(S.sel.ancestorsOf)) S.sel.highlight.add(h);
+    updateCountInfo();
+    setMoreButton(m.hasMore);
+    flash('');
     render();
   }
 
@@ -698,7 +741,10 @@
     sel.cherry = new Set(m.cherryPicked);
     sel.highlight = new Set(m.unique);
     // Nothing of its own (already in the focus): light up what the branch holds instead of dimming everything.
-    if (!m.unique.length && sel.info.tip) for (const h of ancestorsOf(sel.info.tip)) sel.highlight.add(h);
+    if (!m.unique.length && sel.info.tip) {
+      sel.ancestorsOf = sel.info.tip;
+      for (const h of ancestorsOf(sel.info.tip)) sel.highlight.add(h);
+    }
     if (sel.info.tip) sel.highlight.add(sel.info.tip);
     if (sel.info.fork) sel.highlight.add(sel.info.fork);
     const firstLoad = sel.loading;
@@ -1102,7 +1148,12 @@
   $('#btnRefresh').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
   $('#btnFetch').addEventListener('click', () => vscode.postMessage({ type: 'fetch' }));
   $('#btnSettings').addEventListener('click', () => vscode.postMessage({ type: 'openSettings' }));
-  el.btnMore.addEventListener('click', () => vscode.postMessage({ type: 'loadMore' }));
+  el.btnMore.addEventListener('click', () => {
+    if (el.btnMore.disabled) return;
+    el.btnMore.disabled = true;
+    el.btnMore.textContent = 'Loading more commits…';
+    vscode.postMessage({ type: 'loadMore' });
+  });
   el.mainRef.addEventListener('change', () => setFocus(el.mainRef.value));
   $('#btnSidebar').addEventListener('click', () => {
     S.sidebarHidden = !S.sidebarHidden;

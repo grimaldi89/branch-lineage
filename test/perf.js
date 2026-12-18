@@ -271,6 +271,18 @@ const count = (pred) => gitCalls.filter(pred).length;
     assert.ok(branchMs < LIMIT.branch, `${branchMs}ms`);
   });
 
+  // "Load more": only the next batch; the branch list is not analyzed again.
+  gitCalls = [];
+  posts.length = 0;
+  const moreMs = await timed(() => panel.onMessage({ type: 'loadMore' }));
+  const more = lastPost('moreCommits');
+  console.log(`  load more: ${moreMs}ms, ${gitCalls.length} git calls, batch message ${(JSON.stringify(more).length / 1e6).toFixed(1)} MB`);
+  await test(`load more fetches one batch and nothing else (3 git calls, < ${LIMIT.graph}ms)`, () => {
+    assert.ok(more && more.commits.length === config.maxCommits && !lastPost('graph') && !lastPost('branches'));
+    assert.ok(gitCalls.length <= 3, `${gitCalls.length} git calls`);
+    assert.ok(moreMs < LIMIT.graph, `${moreMs}ms`);
+  });
+
   // The webview lays out every loaded commit; "Load more" up to the whole history.
   config.maxCommits = MAIN;
   const big = new T.GraphPanel({ extensionUri: { fsPath: path.resolve(__dirname, '..') }, workspaceState: { get() {}, update: async () => {} } }, dir);
